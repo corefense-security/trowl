@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import type { Report } from "./types";
-import { Logo } from "./ui";
+import { Logo, sbomOnly } from "./ui";
 import Binaries from "./views/Binaries";
 import Filesystems from "./views/Filesystems";
 import Kernel from "./views/Kernel";
@@ -64,20 +64,24 @@ export default function App({ initial, error }: { initial: Report | null; error?
   if (!report) return <Loader onLoad={setReport} error={error} />;
 
   const cves = report.cves;
+  // An SBOM-only scan has no image, so the pages that read one are off with this note.
+  const noImage = sbomOnly(report);
+  const needsImage = { off: "Needs image", why: "SBOM-only scan: pass an image to run this check" };
   const hasSecrets = report.findings.some((f) => f.check.startsWith("secrets."));
   const binaries = report.binaries.filter((b) => b.kind === "executable" || b.kind === "library").length;
   // `off` is the sidebar note for a page with nothing to show. `why` is its tooltip.
   const nav: { id: Route; label: string; icon: ReactNode; badge?: number; group?: string; off?: string; why?: string }[] = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard size={17} /> },
     { id: "filesystems", label: "Filesystems", icon: <HardDrive size={17} />, badge: report.fstab.length || undefined,
-      off: report.fstab.length || hasSecrets ? undefined : "Not found", why: "No /etc/fstab and no secrets found in the image" },
+      ...(noImage ? needsImage : { off: report.fstab.length || hasSecrets ? undefined : "Not found", why: "No /etc/fstab and no secrets found in the image" }) },
     { id: "kernel", label: "Config", group: "Kernel", icon: null, badge: report.kernel?.entries.filter((e) => e.status === "fail" || e.status === "missing").length || undefined,
-      off: report.kernel?.source ? undefined : "Not found",
-      why: "No kernel config in the image: no /boot/config-*, and no embedded config (CONFIG_IKCONFIG). Pass one with --kernel-config." },
+      off: report.kernel?.source ? undefined : noImage ? "Not provided" : "Not found",
+      why: noImage ? "SBOM-only scan: pass the kernel's config with --kernel-config to check its hardening"
+        : "No kernel config in the image: no /boot/config-*, and no embedded config (CONFIG_IKCONFIG). Pass one with --kernel-config." },
     { id: "modules", label: "Modules", group: "Kernel", icon: null, badge: report.kernel?.modules?.items.length,
-      off: report.kernel?.modules?.items.length ? undefined : "Not found", why: "No kernel modules found in the image" },
-    { id: "binaries", label: "Binary", icon: <BinaryIcon size={17} />, badge: binaries,
-      off: binaries ? undefined : "Not found", why: "No executables or libraries found in the image" },
+      ...(noImage ? needsImage : { off: report.kernel?.modules?.items.length ? undefined : "Not found", why: "No kernel modules found in the image" }) },
+    { id: "binaries", label: "Binary", icon: <BinaryIcon size={17} />, badge: noImage ? undefined : binaries,
+      ...(noImage ? needsImage : { off: binaries ? undefined : "Not found", why: "No executables or libraries found in the image" }) },
     { id: "sbom", label: "SBOM Analysis", icon: <Network size={17} />, badge: report.sbom?.graph.nodes.length,
       off: report.sbom ? undefined : "Not provided", why: "Scan with --sbom to compare an SBOM against the image" },
     { id: "cves", label: "CVEs", icon: <ShieldAlert size={17} />, badge: cves?.summary.affected_shipped,
@@ -86,7 +90,9 @@ export default function App({ initial, error }: { initial: Report | null; error?
   const current = nav.find((n) => n.id === route && !n.off) ?? nav[0];
   // openGroup is a group name when the user opened it, or "" when they closed the group they're in.
   const groupOpen = (g?: string) => !!g && (openGroup === g || (openGroup === null && current.group === g));
-  const imageName = report.image.path.split("/").pop() || report.image.path;
+  // The SBOM's file names an SBOM-only scan.
+  const target = report.image?.path ?? report.sbom?.file ?? "";
+  const imageName = target.split("/").pop() || target;
 
   const nextTheme: Theme = theme === "dark" ? "light" : "dark";
 
@@ -123,7 +129,8 @@ export default function App({ initial, error }: { initial: Report | null; error?
 
       <div className="main">
         <header className="topbar">
-          <span className="tb-name" title={report.image.path}>{imageName}</span>
+          <span className="tb-name" title={target}>{imageName}</span>
+          {noImage && <span className="tb-pill" title="Scanned the SBOM without an image: no file, binary or mount checks">SBOM only</span>}
           {report.summary.scanned_at && <span className="tb-meta num">{report.summary.scanned_at.slice(0, 16).replace("T", " ")} UTC</span>}
           <span className="tb-meta num">Scan time: {duration(report.summary.duration_s)}</span>
           <span className="spacer" />
@@ -138,10 +145,10 @@ export default function App({ initial, error }: { initial: Report | null; error?
           {current.id === "modules" && <Modules r={report} />}
           {current.id === "binaries" && <Binaries key={hash} binaries={report.binaries} params={new URLSearchParams(hash.split("?")[1] ?? "")} />}
           {current.id === "sbom" && report.sbom && (
-            <SbomGraph key={hash} graph={report.sbom.graph} format={report.sbom.format} documents={report.sbom.documents} producer={report.sbom.producer} params={new URLSearchParams(hash.split("?")[1] ?? "")} />
+            <SbomGraph key={hash} graph={report.sbom.graph} format={report.sbom.format} documents={report.sbom.documents} producer={report.sbom.producer} noImage={noImage} params={new URLSearchParams(hash.split("?")[1] ?? "")} />
           )}
           {current.id === "cves" && cves && (
-            <Cves key={hash} section={cves} params={new URLSearchParams(hash.split("?")[1] ?? "")} />
+            <Cves key={hash} section={cves} noImage={noImage} params={new URLSearchParams(hash.split("?")[1] ?? "")} />
           )}
         </div>
       </div>

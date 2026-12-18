@@ -74,6 +74,7 @@ type Match struct {
 type hit struct {
 	comp, fix string
 	target    Target
+	vendored  bool // set by dedupe: one of the component's hits came through a CPE naming its vendor
 }
 
 // Fix is the upstream fix for a CVE on one component. Commit and Mainline are kernel only.
@@ -340,6 +341,9 @@ type record struct {
 
 func match(files []string, targets []Target, listed map[Match]string) *Result {
 	byProduct := map[string][]Target{}
+	// A component's targets in the order given, not byProduct's random map order: when they give
+	// different fixes for a listed CVE, the same one wins every run.
+	targetsOf := map[string][]Target{}
 	seenTarget := map[Target]bool{}
 	for _, t := range targets {
 		// Yocto gives the kernel recipe both linux:linux_kernel and linux:linux. Both mean the
@@ -352,12 +356,7 @@ func match(files []string, targets []Target, listed map[Match]string) *Result {
 		}
 		seenTarget[t] = true
 		byProduct[t.Product] = append(byProduct[t.Product], t)
-	}
-	targetsOf := map[string][]Target{}
-	for _, ts := range byProduct {
-		for _, t := range ts {
-			targetsOf[t.Comp] = append(targetsOf[t.Comp], t)
-		}
+		targetsOf[t.Comp] = append(targetsOf[t.Comp], t)
 	}
 	compsOf := map[string][]string{}
 	for m := range listed {
@@ -409,7 +408,7 @@ func match(files []string, targets []Target, listed map[Match]string) *Result {
 						seen[m] = true
 						res.Matches = append(res.Matches, m)
 					}
-					if v := h.target.Vendor; v != "" && v != "*" {
+					if h.vendored {
 						res.Vendored[m] = true
 					}
 					if h.fix != "" {
@@ -509,7 +508,7 @@ func affects(rec *record, byProduct map[string][]Target) (hits []hit, products [
 			for _, t := range ts {
 				if kernel {
 					if kernelAffected(t.Version, blocks) {
-						out = append(out, hit{t.Comp, cnaFix(t.Version, blocks, true), t})
+						out = append(out, hit{comp: t.Comp, fix: cnaFix(t.Version, blocks, true), target: t})
 					}
 					continue
 				}
@@ -519,7 +518,7 @@ func affects(rec *record, byProduct map[string][]Target) (hits []hit, products [
 				}
 				for _, b := range own {
 					if cnaAffected(t.Version, b, false) {
-						out = append(out, hit{t.Comp, cnaFix(t.Version, own, false), t})
+						out = append(out, hit{comp: t.Comp, fix: cnaFix(t.Version, own, false), target: t})
 						break
 					}
 				}
@@ -542,16 +541,36 @@ func affects(rec *record, byProduct map[string][]Target) (hits []hit, products [
 	return dedupe(out), products
 }
 
-// dedupe keeps one hit per component, with a fix version if any of them has one.
+// dedupe keeps one hit per component, with a fix version if any of them has one. It is vendored
+// if any of them is. The hits come from a map of products in random order, so they are sorted
+// first: the same record gives the same result on every run.
 func dedupe(xs []hit) []hit {
+	sort.SliceStable(xs, func(i, j int) bool {
+		a, b := xs[i], xs[j]
+		if a.comp != b.comp {
+			return a.comp < b.comp
+		}
+		if a.target.Product != b.target.Product {
+			return a.target.Product < b.target.Product
+		}
+		if a.target.Vendor != b.target.Vendor {
+			return a.target.Vendor < b.target.Vendor
+		}
+		return a.fix < b.fix
+	})
 	at := map[string]int{}
 	out := xs[:0]
 	for _, x := range xs {
+		vendored := x.target.Vendor != "" && x.target.Vendor != "*"
 		if i, ok := at[x.comp]; !ok {
+			x.vendored = vendored
 			at[x.comp] = len(out)
 			out = append(out, x)
-		} else if out[i].fix == "" {
-			out[i].fix, out[i].target = x.fix, x.target
+		} else {
+			out[i].vendored = out[i].vendored || vendored
+			if out[i].fix == "" {
+				out[i].fix, out[i].target = x.fix, x.target
+			}
 		}
 	}
 	return out
@@ -987,7 +1006,7 @@ func cpeAffects(rec *record, ts []Target) []hit {
 	var out []hit
 	for _, t := range ts {
 		if ok, fix := cpeHit(rec, t); ok {
-			out = append(out, hit{t.Comp, fix, t})
+			out = append(out, hit{comp: t.Comp, fix: fix, target: t})
 		}
 	}
 	return out

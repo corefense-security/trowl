@@ -2,31 +2,32 @@ import { ArrowUpRight, Box, ChevronRight, HardDrive, KeyRound, LockKeyhole, User
 import { useMemo, type ReactNode } from "react";
 import type { Route } from "../App";
 import type { CveRow, Report } from "../types";
-import { CoverageBars, Donut, type CoverageRow } from "../ui";
+import { CoverageBars, Donut, NEEDS_IMAGE, sbomOnly, type CoverageRow } from "../ui";
 
-/** A headline count. By default it is red when any need attention and green when none do. */
-function Stat({ icon, label, value, tone = value > 0 ? "stat-bad" : "stat-ok", foot, onClick }: {
-  icon: ReactNode; label: string; value: number; tone?: string; foot: ReactNode; onClick: () => void;
+/** A headline count. By default it is red when any need attention and green when none do. A null
+ *  value is one the scan couldn't count (an SBOM-only scan has no image), shown as a dash. */
+function Stat({ icon, label, value, tone = value === null ? "stat-plain" : value > 0 ? "stat-bad" : "stat-ok", foot, onClick }: {
+  icon: ReactNode; label: string; value: number | null; tone?: string; foot: ReactNode; onClick: () => void;
 }) {
   return (
-    <button className="stat" onClick={onClick}>
+    <button className="stat" onClick={onClick} disabled={value === null} title={value === null ? NEEDS_IMAGE : undefined}>
       <span className="stat-l">{icon}{label}<ChevronRight size={14} className="stat-go" /></span>
-      <span className={`stat-v num ${tone}`}>{value.toLocaleString()}</span>
+      <span className={`stat-v num ${tone}`}>{value === null ? "—" : value.toLocaleString()}</span>
       <span className="stat-f">{foot}</span>
     </button>
   );
 }
 
 /** A card with an icon and a title. Its arrow opens the page with the detail. */
-function OvCard({ icon, title, open, onOpen, className = "", children }: {
-  icon: ReactNode; title: string; open: string; onOpen: () => void; className?: string; children: ReactNode;
+function OvCard({ icon, title, open, onOpen, off = false, className = "", children }: {
+  icon: ReactNode; title: string; open: string; onOpen: () => void; off?: boolean; className?: string; children: ReactNode;
 }) {
   return (
     <section className={`card ov-card ${className}`}>
       <div className="ov-card-h">
         <span className="ov-card-ic">{icon}</span>
         <h2>{title}</h2>
-        <button className="icon-btn" title={open} aria-label={open} onClick={onOpen}><ArrowUpRight size={15} /></button>
+        <button className="icon-btn" title={off ? NEEDS_IMAGE : open} aria-label={open} onClick={onOpen} disabled={off}><ArrowUpRight size={15} /></button>
       </div>
       {children}
     </section>
@@ -56,6 +57,7 @@ const ABOUT: Record<string, string> = {
 const kernelCarrier = (r: CveRow) => r.carriers.find((c) => c.kernel && c.assessment);
 
 export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Record<string, string>) => void }) {
+  const noImage = sbomOnly(r);
   const judged = useMemo(() => r.binaries.filter((b) => b.kind === "executable" || b.kind === "library"), [r]);
   const execs = judged.filter((b) => b.kind === "executable");
   const secrets = r.findings.filter((f) => f.check.startsWith("secrets."));
@@ -151,23 +153,24 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
             onClick={() => go("cves", { status: "affected" })}
             foot={cves.sources.kev ? `${cves.summary.kev} in CISA KEV` : "CISA KEV not checked"} />
         )}
-        <Stat icon={<KeyRound size={15} />} label="Secrets" value={secrets.length} onClick={() => go("filesystems")}
-          foot={secrets.length ? "keys or tokens in the image" : "no keys or tokens found"} />
-        <Stat icon={<HardDrive size={15} />} label="Insecure mounts" value={mounts.length} onClick={() => go("filesystems")}
-          foot={r.fstab.length ? (mounts.length ? "missing a secure mount flag" : "all carry the secure flags") : "no /etc/fstab in the image"} />
-        {judged.some((b) => b.mode !== undefined) && (
-          <Stat icon={<UserCog size={15} />} label="Setuid root" value={suid.length} tone={weak ? "stat-warn" : "stat-plain"}
+        <Stat icon={<KeyRound size={15} />} label="Secrets" value={noImage ? null : secrets.length} onClick={() => go("filesystems")}
+          foot={noImage ? "needs an image" : secrets.length ? "keys or tokens in the image" : "no keys or tokens found"} />
+        <Stat icon={<HardDrive size={15} />} label="Insecure mounts" value={noImage ? null : mounts.length} onClick={() => go("filesystems")}
+          foot={noImage ? "needs an image" : r.fstab.length ? (mounts.length ? "missing a secure mount flag" : "all carry the secure flags") : "no /etc/fstab in the image"} />
+        {(noImage || judged.some((b) => b.mode !== undefined)) && (
+          <Stat icon={<UserCog size={15} />} label="Setuid root" value={noImage ? null : suid.length} tone={noImage ? undefined : weak ? "stat-warn" : "stat-plain"}
             onClick={() => go("binaries", { setuid: "1" })}
-            foot={weak ? `${weak} missing hardening` : suid.length ? "run as root for any user" : "none in the image"} />
+            foot={noImage ? "needs an image" : weak ? `${weak} missing hardening` : suid.length ? "run as root for any user" : "none in the image"} />
         )}
       </section>
 
       <div className="ov-row">
-        <OvCard icon={<ShieldAlert size={16} />} title="CVEs in installed packages" open="Open the CVEs" onOpen={() => go("cves")}>
+        <OvCard icon={<ShieldAlert size={16} />} title={noImage ? "CVEs in SBOM packages" : "CVEs in installed packages"} open="Open the CVEs" onOpen={() => go("cves")}>
           {cves && open > 0 ? (
             <Donut slices={slices} center={open.toLocaleString()} centerLabel="Not fixed">
-              {!cves.sources.kernel_vex && (
-                <p className="dn-hint">Scan with <code className="cmd">--kernel-tree</code> to rule out kernel CVEs</p>
+              {!cves.sources.kernel_vex && (noImage
+                ? <p className="dn-hint">Scan with <code className="cmd">--kernel-config</code> and <code className="cmd">--kernel-tree</code> to rule out kernel CVEs</p>
+                : <p className="dn-hint">Scan with <code className="cmd">--kernel-tree</code> to rule out kernel CVEs</p>
               )}
             </Donut>
           ) : (
@@ -184,13 +187,22 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
               <button className="share-link" onClick={() => go("cves", { disagree: "1" })}>Details <ChevronRight size={13} /></button>
             </div>
           )}
-          {sbom && installed === 0 && (
+          {sbom && noImage && (
+            <div className="ov-pk" title={NEEDS_IMAGE}>
+              <div className="ov-pk-t"><Box size={15} /><span>Installed packages</span></div>
+              <div className="ov-pk-r">
+                <div className="ov-pk-n"><b className="num na">—</b>not checked without an image</div>
+                <button className="share-link" onClick={() => go("sbom", { role: "package" })}>Show them <ChevronRight size={13} /></button>
+              </div>
+            </div>
+          )}
+          {sbom && !noImage && installed === 0 && (
             <div className="ov-pk">
               <div className="ov-pk-t"><Box size={15} /><span>Installed packages</span></div>
               <div className="ov-pk-r"><div className="ov-pk-n">Skipping presence checks (SBOM lists no files)</div></div>
             </div>
           )}
-          {sbom && installed > 0 && (
+          {sbom && !noImage && installed > 0 && (
             <div className="ov-pk" title={`Installed files checked against the SBOM by path and SHA-256.${changedFiles ? ` ${changedFiles} file${changedFiles === 1 ? "" : "s"} differ.` : ""}`}>
               <div className="ov-pk-t"><Box size={15} /><span>Installed packages</span></div>
               <div className="ov-pk-r">
@@ -203,8 +215,8 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
           )}
         </OvCard>
 
-        <OvCard icon={<LockKeyhole size={16} />} title="Hardening coverage" open="Open the hardening matrix" onOpen={() => go("binaries")}>
-          <CoverageBars rows={coverage} />
+        <OvCard icon={<LockKeyhole size={16} />} title="Hardening coverage" open="Open the hardening matrix" onOpen={() => go("binaries")} off={noImage}>
+          <CoverageBars rows={coverage} dash={noImage} />
         </OvCard>
       </div>
     </div>

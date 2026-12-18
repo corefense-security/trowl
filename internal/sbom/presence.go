@@ -170,35 +170,50 @@ func Compare(sb *Sbom, rootfs string, otherPartitions bool) *Comparison {
 	}
 
 	var findings []model.Finding
-	notPresent := []any{}
-	target := sb.targetRole()
 	for _, pid := range status.Keys {
 		info := status.M[pid]
 		pkg := sb.Packages[pid]
-		st := info.G("status").(string)
-		label := strings.TrimSpace(pkg.Name + " " + pkg.Version)
-		if pkg.Role == "package" {
-			c, _ := info.G("files").(*pyjson.Obj)
-			switch st {
-			case "absent":
-				recipe := pkg.Name
-				if r, ok := sb.Packages[producer[pid]]; ok {
-					recipe = r.Name
-				}
-				findings = append(findings, model.Finding{Check: "sbom.package-not-installed",
-					Title:    fmt.Sprintf("SBOM lists package %s but none of its %d file(s) are in the image", label, c.G("declared").(int)),
-					Evidence: pyjson.O("spdxId", pid, "recipe", recipe)})
-			case "partial":
-				findings = append(findings, model.Finding{Check: "sbom.package-partial",
-					Title:    fmt.Sprintf("Package %s: %d of %d declared file(s) missing", label, c.G("missing").(int), c.G("declared").(int)),
-					Evidence: withID(pid, c)})
-			case "modified":
-				findings = append(findings, model.Finding{Check: "sbom.package-modified",
-					Title:    fmt.Sprintf("Package %s: %d file(s) differ from the SBOM hash", label, c.G("modified").(int)),
-					Detail:   "Usually post-install edits (config files, alternatives); check if unexpected.",
-					Evidence: withID(pid, c)})
-			}
+		if pkg.Role != "package" {
+			continue
 		}
+		label := strings.TrimSpace(pkg.Name + " " + pkg.Version)
+		c, _ := info.G("files").(*pyjson.Obj)
+		switch info.G("status").(string) {
+		case "absent":
+			recipe := pkg.Name
+			if r, ok := sb.Packages[producer[pid]]; ok {
+				recipe = r.Name
+			}
+			findings = append(findings, model.Finding{Check: "sbom.package-not-installed",
+				Title:    fmt.Sprintf("SBOM lists package %s but none of its %d file(s) are in the image", label, c.G("declared").(int)),
+				Evidence: pyjson.O("spdxId", pid, "recipe", recipe)})
+		case "partial":
+			findings = append(findings, model.Finding{Check: "sbom.package-partial",
+				Title:    fmt.Sprintf("Package %s: %d of %d declared file(s) missing", label, c.G("missing").(int), c.G("declared").(int)),
+				Evidence: withID(pid, c)})
+		case "modified":
+			findings = append(findings, model.Finding{Check: "sbom.package-modified",
+				Title:    fmt.Sprintf("Package %s: %d file(s) differ from the SBOM hash", label, c.G("modified").(int)),
+				Detail:   "Usually post-install edits (config files, alternatives); check if unexpected.",
+				Evidence: withID(pid, c)})
+		}
+	}
+	notPresent, f := notInImage(sb, status)
+	if f != nil {
+		findings = append(findings, *f)
+	}
+	return &Comparison{Status: status, NotPresent: notPresent, Findings: findings}
+}
+
+// notInImage lists the CVEs of the components that never reach the image, those absent or used
+// only at build time, with the finding that names them as VEX candidates. The finding is nil when
+// there are none.
+func notInImage(sb *Sbom, status *Status) ([]any, *model.Finding) {
+	notPresent := []any{}
+	target := sb.targetRole()
+	for _, pid := range status.Keys {
+		pkg := sb.Packages[pid]
+		st := status.Of(pid)
 		if pkg.Role == target && (st == "absent" || st == "build-only") {
 			if cves := sb.Vulns.M[pid]; len(cves) > 0 {
 				list := []any{}
@@ -209,22 +224,59 @@ func Compare(sb *Sbom, rootfs string, otherPartitions bool) *Comparison {
 			}
 		}
 	}
-
-	if len(notPresent) > 0 {
-		n, open := 0, 0
-		for _, x := range notPresent {
-			for _, c := range x.(*pyjson.Obj).G("cves").([]any) {
-				n++
-				if v := c.(*pyjson.Obj).G("sbom_vex"); v != "fixed" && v != "not_affected" {
-					open++
-				}
+	if len(notPresent) == 0 {
+		return notPresent, nil
+	}
+	n, open := 0, 0
+	for _, x := range notPresent {
+		for _, c := range x.(*pyjson.Obj).G("cves").([]any) {
+			n++
+			if v := c.(*pyjson.Obj).G("sbom_vex"); v != "fixed" && v != "not_affected" {
+				open++
 			}
 		}
-		findings = append(findings, model.Finding{Check: "sbom.cves-not-in-image",
-			Title: fmt.Sprintf("%d CVE(s) belong to %d component(s) that are not in the image (%d not already fixed or not_affected in the SBOM)",
-				n, len(notPresent), open),
-			Detail:   "Candidates for VEX not_affected / component_not_present.",
-			Evidence: pyjson.O("components", notPresent)})
+	}
+	return notPresent, &model.Finding{Check: "sbom.cves-not-in-image",
+		Title: fmt.Sprintf("%d CVE(s) belong to %d component(s) that are not in the image (%d not already fixed or not_affected in the SBOM)",
+			n, len(notPresent), open),
+		Detail:   "Candidates for VEX not_affected / component_not_present.",
+		Evidence: pyjson.O("components", notPresent)}
+}
+
+// NotChecked is the status of a component whose presence wasn't checked, because the scan had
+// an SBOM and no image to compare it with.
+const NotChecked = "not-checked"
+
+// Declared is Compare for a scan without an image. Nothing can be checked against files, so a
+// component is build-only when the SBOM says so (a package marked build-only, or a recipe with no
+// binary packages) and NotChecked otherwise. Only the build-only components' CVEs are named as
+// not in the image, as the SBOM itself shows that they never ship.
+func Declared(sb *Sbom) *Comparison {
+	status := &Status{M: map[string]*pyjson.Obj{}}
+	for _, pid := range sb.PackageOrder {
+		if pkg := sb.Packages[pid]; pkg.Role == "package" {
+			st := NotChecked
+			if pkg.BuildOnly {
+				st = "build-only"
+			}
+			status.set(pid, pyjson.O("status", st))
+		}
+	}
+	for _, rid := range sb.PackageOrder {
+		if sb.Packages[rid].Role != "recipe" {
+			continue
+		}
+		outs := sb.Generates.M[rid]
+		st := NotChecked
+		if len(outs) == 0 {
+			st = "build-only"
+		}
+		status.set(rid, pyjson.O("status", st, "outputs", len(outs)))
+	}
+	var findings []model.Finding
+	notPresent, f := notInImage(sb, status)
+	if f != nil {
+		findings = append(findings, *f)
 	}
 	return &Comparison{Status: status, NotPresent: notPresent, Findings: findings}
 }

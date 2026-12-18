@@ -84,7 +84,7 @@ export default function Filesystems({ r }: { r: Report }) {
 
       <section className="card span-12">
         <PageHead title="Secrets and keys"
-          note={secrets.length ? `${secrets.length} found across ${byMount.size} mount point${byMount.size === 1 ? "" : "s"}` : `${r.image.files.toLocaleString()} files checked`} />
+          note={secrets.length ? `${secrets.length} found across ${byMount.size} mount point${byMount.size === 1 ? "" : "s"}` : `${(r.image?.files ?? 0).toLocaleString()} files checked`} />
         {secrets.length === 0 ? (
           <div className="fs-none">
             <b>No private keys, baked-in host keys or tokens found.</b>
