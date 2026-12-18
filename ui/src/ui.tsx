@@ -9,7 +9,14 @@ export const STATUS: Record<string, { label: string; color: string; hint: string
   "build-only": { label: "Build-time only", color: "var(--neutral)", hint: "Used only at build time. Nothing from it ships" },
   "no-files": { label: "No files declared", color: "var(--violet)", hint: "No file list, so presence can't be checked" },
   unknown: { label: "Unknown", color: "var(--axis)", hint: "Only file-less packages; presence undecided" },
+  "not-checked": { label: "Unknown (missing target image)", color: "var(--axis)", hint: "SBOM-only scan: there was no image to check the files against" },
 };
+
+/** Whether the report is of an SBOM scanned without an image. */
+export const sbomOnly = (r: { mode?: string }) => r.mode === "sbom";
+
+/** What an SBOM-only scan shows in place of a value that needs an image. */
+export const NEEDS_IMAGE = "SBOM-only scan: no image was checked";
 
 export function StatusChip({ s }: { s: string }) {
   const st = STATUS[s] ?? STATUS.unknown;
@@ -228,20 +235,21 @@ export type CoverageRow = { label: string; ok: number; total: number; about: str
 
 /** One bar per protection with the weakest first.
  *  Each is its own rate. Bars fade as coverage drops so weak ones stand out. */
-export function CoverageBars({ rows }: { rows: CoverageRow[] }) {
+/** With dash, the bars are empty and their figures a dash: the scan had no binaries to check. */
+export function CoverageBars({ rows, dash = false }: { rows: CoverageRow[]; dash?: boolean }) {
   const pct = (r: CoverageRow) => (r.total ? Math.round((100 * r.ok) / r.total) : 0);
   const sorted = [...rows].sort((a, b) => pct(a) - pct(b) || a.label.localeCompare(b.label));
   return (
     <ul className="cov">
       {sorted.map((r) => {
         const p = pct(r);
-        const tip = [r.about, ...(r.parts ?? []).map((x) => `${x.label}: ${x.n}`)].join("\n");
+        const tip = dash ? `${r.about}\n${NEEDS_IMAGE}` : [r.about, ...(r.parts ?? []).map((x) => `${x.label}: ${x.n}`)].join("\n");
         return (
           <li key={r.label} title={tip}>
             <span className="cov-l">{r.label}</span>
             <span className="cov-track"><i style={{ width: `${p}%`, opacity: 0.25 + 0.75 * (p / 100) ** 3 }} /></span>
-            <b className="num">{p}%</b>
-            <span className="cov-f num">{r.ok}/{r.total}</span>
+            <b className="num">{dash ? "—" : `${p}%`}</b>
+            <span className="cov-f num">{dash ? "—" : `${r.ok}/${r.total}`}</span>
           </li>
         );
       })}

@@ -24,7 +24,7 @@ var statusOfVex = map[string]string{"affected": "affected", "not_affected": "not
 var statusOrder = []string{"affected", "review", "under_investigation", "unknown", "not_affected", "fixed"}
 
 var shippedOfRecipe = map[string]string{"present": "yes", "modified": "yes", "partial": "yes", "build-only": "build",
-	"absent": "no", "unknown": "unknown"}
+	"absent": "no", "unknown": "unknown", NotChecked: "unknown"}
 
 // MayShip reports whether a shipped value leaves a CVE in play. "unknown" can't be ruled out.
 func MayShip(shipped string) bool { return shipped != "no" && shipped != "build" }

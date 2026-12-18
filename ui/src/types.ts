@@ -217,7 +217,11 @@ export interface KernelEntry {
 
 export interface Report {
   tool: { name: string; version: string };
-  image: { path: string; format: string; files: number; notes: string[] };
+  /** "sbom" for a scan of an SBOM (and VEX) without an image. Missing in older reports, which
+   *  are all image scans. */
+  mode?: "image" | "sbom";
+  /** null in an SBOM-only scan. */
+  image: { path: string; format: string; files: number; notes: string[] } | null;
   summary: {
     scanned_at?: string;
     duration_s: number;

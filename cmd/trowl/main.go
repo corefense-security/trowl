@@ -62,20 +62,23 @@ func defaultCache() string {
 func commands() []*command {
 	return []*command{
 		{
-			name: "scan", help: "analyse an image and write a static dashboard (index.html) plus report.json",
-			positionals: []string{"image"},
+			name: "scan", help: "analyse an image, or only an SBOM (--sbom without an image), and write a static dashboard " +
+				"(index.html) plus report.json",
+			positionals: []string{"image?"}, posDefault: map[string]string{"image": ""},
 			opts: []opt{
 				{names: []string{"--sbom"}, value: true, help: "SBOM for the image: SPDX 3.0 JSON-LD, SPDX 2.2 " +
-					"(Yocto's IMAGE.spdx.tar.zst, or a directory of its documents) or CycloneDX JSON"},
+					"(Yocto's IMAGE.spdx.tar.zst, or a directory of its documents) or CycloneDX JSON. Without an image, " +
+					"Trowl analyses the SBOM alone: its graph and its CVEs, with no checks against image files"},
 				{names: []string{"--vex"}, value: true, help: "OpenVEX file whose statements override the SBOM and Trowl's own verdicts, " +
 					"or a CycloneDX VEX for the --sbom when it is a separate file (meta-cyclonedx)"},
 				{names: []string{"--override"}, help: "with --vex, let Trowl's kernel check replace the file's status where they " +
 					"disagree about kernel code being built. Userland CVEs keep the file's status"},
 				{names: []string{"-o", "--output"}, value: true, def: "trowl-report", help: "output directory"},
 				{names: []string{"--kernel-config"}, value: true, help: "kernel .config to check when the image carries none " +
-					"(/boot/config-* or a config embedded in the kernel image)"},
-				{names: []string{"--kernel-tree"}, value: true, help: "source tree of the image's kernel, checked out at its version. " +
-					"Kernel CVEs get a VEX status from the config gates of the files their CNA record names"},
+					"(/boot/config-* or a config embedded in the kernel image), or the config of the SBOM's kernel without an image"},
+				{names: []string{"--kernel-tree"}, value: true, help: "source tree of the kernel, checked out at its version. " +
+					"With its config (from the image or --kernel-config), kernel CVEs get a VEX status from the config gates " +
+					"of the files their CNA record names"},
 				{names: []string{"--kernel-policy"}, value: true, help: "YAML with team overrides: accept (with a reason) or add options"},
 				{names: []string{"--no-network"}, help: "use cached data and local models without internet requests"},
 				{names: []string{"--links"}, value: true, def: "open", choices: []string{"open", "all", "none"},
@@ -86,8 +89,8 @@ func commands() []*command {
 				{names: []string{"--cache-dir"}, value: true, def: defaultCache(),
 					help: "where NVD data, the model, KEV, EPSS and link results are cached; created if missing. trowl needs write " +
 						"permission to it, or the scan runs uncached (default: " + defaultCache() + ")"},
-				{names: []string{"--workdir"}, value: true, help: "unpack here instead of a temp dir (kept afterwards)"},
-				{names: []string{"--keep"}, help: "keep the temp unpack dir"},
+				{names: []string{"--workdir"}, value: true, help: "unpack here instead of a temp dir (kept afterwards). Needs an image"},
+				{names: []string{"--keep"}, help: "keep the temp unpack dir. Needs an image"},
 			},
 			run: cmdScan,
 		},
@@ -252,16 +255,20 @@ func scanBanner(a args) {
 		}
 		return py.CleanPath(v)
 	}
+	image := a["image"] != ""
 	kernel := "from the image"
-	if a["kernel-config"] != "" {
+	switch {
+	case image && a["kernel-config"] != "":
 		kernel += ", else " + py.CleanPath(a["kernel-config"])
+	case !image:
+		kernel = orNone(a["kernel-config"], "not supplied")
 	}
 	network := "on"
 	if a.flag("no-network") {
 		network = "off"
 	}
 	rows := [][2]string{
-		{"target", py.CleanPath(a["image"])},
+		{"target", orNone(a["image"], "none (SBOM only)")},
 		{"sbom", orNone(a["sbom"], "not supplied")},
 	}
 	if a["vex"] != "" {
@@ -290,7 +297,21 @@ func cmdScan(a args) int {
 	if a.flag("override") && a["vex"] == "" {
 		return fail("scan", "argument --override: needs --vex")
 	}
+	sbomOnly := a["image"] == ""
+	if sbomOnly && a["sbom"] == "" {
+		if a["vex"] != "" {
+			return fail("scan", "argument --vex: needs an image or --sbom, as a VEX lists no components to match CVEs against")
+		}
+		return fail("scan", "the following arguments are required: image (or --sbom for an SBOM-only scan)")
+	}
 	scanBanner(a)
+	if sbomOnly {
+		for _, o := range []string{"workdir", "keep"} {
+			if a[o] != "" && a[o] != "false" {
+				status.Warn("--%s does nothing without an image", o)
+			}
+		}
+	}
 	out := a["output"]
 	// Fail before the scan, not after it, when the report can't be saved (in a container this is
 	// usually a mounted folder the container's user may not write to).
@@ -298,8 +319,12 @@ func cmdScan(a args) int {
 		fmt.Fprintf(os.Stderr, "trowl: can't write the report to %s: %v\n", out, err)
 		return 1
 	}
-	work := a["workdir"]
-	if work == "" {
+	// Without an image nothing is unpacked, so a temp dir is only made for an unwritable cache.
+	work := ""
+	if !sbomOnly {
+		work = a["workdir"]
+	}
+	if work == "" && !sbomOnly {
 		var err error
 		if work, err = os.MkdirTemp("", "trowl-"); err != nil {
 			fmt.Fprintf(os.Stderr, "trowl: %v\n", err)
@@ -317,6 +342,12 @@ func cmdScan(a args) int {
 				err = pathErr.Err // it already names the path, which the message gives
 			}
 			status.Warn("can't write the cache to %s (%v); this run won't be cached", cache, err)
+			if work == "" {
+				if work, err = os.MkdirTemp("", "trowl-"); err != nil {
+					fmt.Fprintf(os.Stderr, "trowl: %v\n", err)
+					return 1
+				}
+			}
 			cache = filepath.Join(work, "cache")
 		}
 	}
@@ -325,12 +356,25 @@ func cmdScan(a args) int {
 		modelName = ""
 	}
 	started := time.Now()
+	opt := scan.Options{
+		SBOM: a["sbom"], VEX: a["vex"], Override: a.flag("override"), Network: !a.flag("no-network"), CacheDir: cache, Links: a["links"],
+		Model: modelName, KernelConfig: a["kernel-config"], KernelTree: a["kernel-tree"], KernelPolicy: a["kernel-policy"],
+		Started: started,
+	}
 	res, code := func() (*scan.Result, int) {
 		defer func() {
-			if a["workdir"] == "" && !a.flag("keep") {
+			if work != "" && (sbomOnly || a["workdir"] == "" && !a.flag("keep")) {
 				os.RemoveAll(work)
 			}
 		}()
+		if sbomOnly {
+			res, err := scan.RunSBOM(opt)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "trowl: %v\n", err)
+				return nil, 1
+			}
+			return res, 0
+		}
 		st := status.Start("unpacking filesystem")
 		u, err := unpack.Unpack(a["image"], work, st)
 		if err != nil {
@@ -344,11 +388,7 @@ func cmdScan(a args) int {
 			return nil, 1
 		}
 		st.Ok(u.SourceFormat)
-		res, err := scan.Run(u, a["image"], scan.Options{
-			SBOM: a["sbom"], VEX: a["vex"], Override: a.flag("override"), Network: !a.flag("no-network"), CacheDir: cache, Links: a["links"],
-			Model: modelName, KernelConfig: a["kernel-config"], KernelTree: a["kernel-tree"], KernelPolicy: a["kernel-policy"],
-			Started: started,
-		})
+		res, err := scan.Run(u, a["image"], opt)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "trowl: %v\n", err)
 			return nil, 1
@@ -389,7 +429,11 @@ func cmdScan(a args) int {
 	// The summary keeps its words and order, which scripts may read. On a terminal it's coloured.
 	paint := status.Paint
 	fmt.Fprintln(os.Stderr)
-	fmt.Printf("%s %s: %d files (%s), %d ELF\n", paint(status.Bold, "trowl"), model.Version, res.Files, res.Format, res.Binaries)
+	if res.Mode == scan.ModeSBOM {
+		fmt.Printf("%s %s: SBOM only, no image checked\n", paint(status.Bold, "trowl"), model.Version)
+	} else {
+		fmt.Printf("%s %s: %d files (%s), %d ELF\n", paint(status.Bold, "trowl"), model.Version, res.Files, res.Format, res.Binaries)
+	}
 	fmt.Println(paint(status.Bold, "findings:") + " " + findingAreas(res.Findings))
 	if res.SbomCounts != nil {
 		var kv []string

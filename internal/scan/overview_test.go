@@ -96,13 +96,13 @@ func TestKernelFix(t *testing.T) {
 func TestCheckKernelVersion(t *testing.T) {
 	sb, _ := sbom.FromInventory("test", []sbom.Package{{Name: "linux", Version: "6.18.52",
 		Cpes: []string{"cpe:2.3:*:*:linux_kernel:6.18.52:*:*:*:*:*:*:*"}}})
-	if err := checkKernelVersion(sb, "6.18.52"); err != nil {
+	if err := checkKernelVersion(sb, "6.18.52", "/lib/modules has"); err != nil {
 		t.Errorf("same version: %v", err)
 	}
-	if err := checkKernelVersion(sb, ""); err != nil {
+	if err := checkKernelVersion(sb, "", "/lib/modules has"); err != nil {
 		t.Errorf("no modules: %v", err)
 	}
-	if err := checkKernelVersion(sb, "5.10.1"); err == nil {
+	if err := checkKernelVersion(sb, "5.10.1", "/lib/modules has"); err == nil {
 		t.Error("different version: want an error")
 	}
 }

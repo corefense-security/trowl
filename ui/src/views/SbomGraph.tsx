@@ -4,13 +4,13 @@ import fcose from "cytoscape-fcose";
 import { ArrowLeft, Crosshair, Image as ImageIcon, Maximize2, Minus, Network, Plus, Table2, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { GraphEdge, GraphNode } from "../types";
-import { Dropdown, MultiDropdown, SearchBox, STATUS, StatusChip, usePage } from "../ui";
+import { Dropdown, MultiDropdown, NEEDS_IMAGE, SearchBox, STATUS, StatusChip, usePage } from "../ui";
 
 cytoscape.use(dagre);
 cytoscape.use(fcose);
 
 type Layout = "layered" | "radial" | "force";
-const STATUS_ORDER = ["present", "modified", "partial", "absent", "no-files", "build-only", "unknown"];
+const STATUS_ORDER = ["present", "modified", "partial", "absent", "no-files", "build-only", "unknown", "not-checked"];
 
 function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -68,8 +68,10 @@ const BIG = 600;
 // Beyond this the package view would freeze the browser, so it isn't offered.
 const MAX_PACKAGE_VIEW = 1500;
 
-export default function SbomGraph({ graph, params, format, documents, producer }: {
+export default function SbomGraph({ graph, params, format, documents, producer, noImage = false }: {
   graph: { nodes: GraphNode[]; edges: GraphEdge[] }; params?: URLSearchParams; format?: string; documents?: number; producer?: string;
+  /** An SBOM-only scan, whose components' presence wasn't checked against an image. */
+  noImage?: boolean;
 }) {
   // A link can open the page filtered. ?status=present keeps one status, ?role=recipe|package one kind.
   const onlyStatus = params?.get("status") ?? null;
@@ -215,7 +217,7 @@ export default function SbomGraph({ graph, params, format, documents, producer }
           } as cytoscape.Css.Node,
         },
         ...STATUS_ORDER.map((s) => ({ selector: `node[status = '${s}']`, style: { "background-color": resolveColor(STATUS[s].color) } })),
-        { selector: "node[role = 'recipe'][status = 'modified'], node[role = 'recipe'][status = 'build-only'], node[role = 'recipe'][status = 'unknown']", style: { color: "#0b0b0b" } },
+        { selector: "node[role = 'recipe'][status = 'modified'], node[role = 'recipe'][status = 'build-only'], node[role = 'recipe'][status = 'unknown'], node[role = 'recipe'][status = 'not-checked']", style: { color: "#0b0b0b" } },
         { selector: "node[open > 0]", style: { "border-width": 3, "border-color": cssVar("--critical") } },
         {
           selector: "edge",
@@ -427,9 +429,11 @@ export default function SbomGraph({ graph, params, format, documents, producer }
               {producer ? <span className="muted"> · {producer}</span> : null}
             </span>
           )}
+          {/* Without an image every status stays listed, and the ones that need an image are greyed out. */}
           <MultiDropdown label="Status" align="right" summary={statusSummary} onToggle={toggleStatus}
-            options={presentStatuses.map((s) => ({ value: s, label: STATUS[s].label, on: !hidden.has(s), n: statusCounts[s],
-              color: STATUS[s].color, hint: STATUS[s].hint }))} />
+            options={(noImage ? STATUS_ORDER : presentStatuses).map((s) => ({ value: s, label: STATUS[s].label, on: !hidden.has(s),
+              n: statusCounts[s] ?? 0, color: STATUS[s].color, disabled: !statusCounts[s],
+              hint: !statusCounts[s] && noImage ? NEEDS_IMAGE : STATUS[s].hint }))} />
           {!flat && <MultiDropdown label="Show" align="right" summary={showSummary}
             onToggle={(v) => v === "packages" ? setShowPackages(!showPackages) : setShowRecipes(!showRecipes)}
             options={[
@@ -477,7 +481,7 @@ export default function SbomGraph({ graph, params, format, documents, producer }
             </div>
           </>
         ) : (
-          <NodeTable nodes={visible} selected={selected} onSelect={select} flat={flat} />
+          <NodeTable nodes={visible} selected={selected} onSelect={select} flat={flat} noImage={noImage} />
         )}
       </div>
       {sel && <NodeDrawer n={sel} flat={flat} rel={rel} byId={byId} onSelect={select} onClose={() => select(null)}
@@ -486,11 +490,12 @@ export default function SbomGraph({ graph, params, format, documents, producer }
   );
 }
 
-function NodeTable({ nodes, selected, onSelect, flat }: { nodes: GraphNode[]; selected: string | null; onSelect: (id: string) => void; flat: boolean }) {
+function NodeTable({ nodes, selected, onSelect, flat, noImage }: { nodes: GraphNode[]; selected: string | null; onSelect: (id: string) => void; flat: boolean; noImage: boolean }) {
   const rows = useMemo(() => [...nodes].sort((a, b) => openCves(b) - openCves(a) || b.cves.length - a.cves.length || a.name.localeCompare(b.name)), [nodes]);
   const page = usePage(rows, nodes);
-  // Components have no file list, so the column is dropped when nothing shown can fill it.
-  const anyFiles = useMemo(() => nodes.some((n) => n.files?.declared), [nodes]);
+  // Components have no file list, so the column is dropped when nothing shown can fill it. Without
+  // an image it stays, with a dash, as files weren't checked.
+  const anyFiles = useMemo(() => noImage || nodes.some((n) => n.files?.declared), [nodes, noImage]);
   return (
     <div className="gw-panel gw-table">
       <table>
@@ -502,7 +507,7 @@ function NodeTable({ nodes, selected, onSelect, flat }: { nodes: GraphNode[]; se
               <td className="ink2">{flat ? "component" : n.role}</td>
               <td className="ink2">{n.version}</td>
               <td><StatusChip s={n.status} /></td>
-              {anyFiles && <td className="c num">{n.files?.declared ? `${n.files.present}/${n.files.declared}` : "–"}</td>}
+              {anyFiles && <td className="c num" title={noImage ? NEEDS_IMAGE : undefined}>{noImage ? "—" : n.files?.declared ? `${n.files.present}/${n.files.declared}` : "–"}</td>}
               <td className="c num">{n.cves.length || "–"}</td>
               <td className="c num">{openCves(n) ? <b className="no">{openCves(n)}</b> : "–"}</td>
             </tr>
@@ -550,7 +555,7 @@ function NodeDrawer({ n, flat, rel, byId, onSelect, onClose, backTo, onBack }: {
       <p className="muted" style={{ fontSize: 12.5 }}>{STATUS[n.status]?.hint}</p>
 
       <div className="stat-row">
-        <div><b className="num">{n.files?.declared ? `${n.files.present}/${n.files.declared}` : "–"}</b><span>files present</span></div>
+        <div title={n.status === "not-checked" ? NEEDS_IMAGE : undefined}><b className="num">{n.status === "not-checked" ? "—" : n.files?.declared ? `${n.files.present}/${n.files.declared}` : "–"}</b><span>files present</span></div>
         <div><b className="num">{n.cves.length}</b><span>CVEs in SBOM</span></div>
         <div><b className={`num ${open ? "no" : ""}`}>{open}</b><span>not fixed / n.a.</span></div>
       </div>

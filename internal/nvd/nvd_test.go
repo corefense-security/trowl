@@ -351,6 +351,30 @@ func TestCNAOnOneCPEDecidesTheComponent(t *testing.T) {
 	}
 }
 
+// A component with CPEs under two products (python:python and *:cpython) is hit once per product.
+// The products come from a map in random order, and the merged hit must not depend on it: the match
+// is vendored when any CPE names a vendor, and the fix comes from the same hit every time.
+func TestDedupeIgnoresOrder(t *testing.T) {
+	vendored := hit{comp: "python3", fix: "", target: Target{Comp: "python3", Vendor: "python", Product: "python"}}
+	bare := hit{comp: "python3", fix: "3.13.10", target: Target{Comp: "python3", Vendor: "*", Product: "cpython"}}
+	other := hit{comp: "zlib", fix: "1.3.1", target: Target{Comp: "zlib", Vendor: "zlib", Product: "zlib"}}
+	for _, order := range [][]hit{{vendored, bare, other}, {bare, vendored, other}, {other, bare, vendored}} {
+		got := dedupe(append([]hit(nil), order...))
+		if len(got) != 2 || got[0].comp != "python3" || got[1].comp != "zlib" {
+			t.Fatalf("order %v: got %+v", order, got)
+		}
+		if p := got[0]; !p.vendored || p.fix != "3.13.10" || p.target.Product != "cpython" {
+			t.Errorf("order %v: python3 hit %+v, want vendored with the cpython fix", order, p)
+		}
+		if z := got[1]; !z.vendored || z.fix != "1.3.1" {
+			t.Errorf("order %v: zlib hit %+v", order, z)
+		}
+	}
+	if got := dedupe([]hit{bare}); got[0].vendored {
+		t.Error("a hit through a CPE with no vendor is not vendored")
+	}
+}
+
 func TestADateIsNotAFix(t *testing.T) {
 	var rec record
 	text := `{"configurations": [{"nodes": [{"cpeMatch": [{"vulnerable": true,

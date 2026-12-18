@@ -154,7 +154,7 @@ func ScanModules(rootfs string, config Config, kernelVersion string) *pyjson.Obj
 	root := py.InRoot(rootfs, "lib/modules")
 	items := []any{}
 	var paths []string
-	if py.IsDir(root) {
+	if rootfs != "" && py.IsDir(root) { // an empty rootfs is a scan without an image, not the host
 		for _, p := range rglob(root) {
 			if py.IsFile(p) && !py.IsSymlink(p) && hasModuleSuffix(filepath.Base(p)) {
 				paths = append(paths, p)

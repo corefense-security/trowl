@@ -1,7 +1,7 @@
 import { Check, Download, ExternalLink, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CveAssessment, CveCarrier, CveRow, CveSection, CveStatus, CveVex, FileVerdict } from "../types";
-import { Card, Dropdown, SearchBox, Switch, usePage } from "../ui";
+import { Card, Dropdown, NEEDS_IMAGE, SearchBox, Switch, usePage } from "../ui";
 
 const SEV_COLOR: Record<string, string> = {
   critical: "var(--critical)", high: "var(--serious)", medium: "var(--warning)", low: "var(--accent)", none: "var(--neutral)",
@@ -31,7 +31,9 @@ function Score({ r }: { r: CveRow }) {
   return <span className="st num"><i className="dot" style={{ background: SEV_COLOR[r.severity] }} />{r.cvss.score.toFixed(1)}</span>;
 }
 
-function ShippedCell({ r }: { r: CveRow }) {
+function ShippedCell({ r, noImage }: { r: CveRow; noImage: boolean }) {
+  // Without an image only build-time components are known not to ship.
+  if (noImage && r.shipped !== "build") return <span className="muted" title={NEEDS_IMAGE}>—</span>;
   if (r.shipped === "yes") return <Check size={16} className="ink2" aria-label="shipped" />;
   if (r.shipped === "build") return <span className="bt">Build time</span>;
   if (r.shipped === "no") return <span className="muted">Not in image</span>;
@@ -59,12 +61,16 @@ function cveSources(rows: CveRow[]) {
 /** The command-line option to pass, in the code font with a dim accent. */
 const Opt = ({ children }: { children: string }) => <code className="cmd">{children}</code>;
 
-function SourceNote({ rows, sources }: { rows: CveRow[]; sources: CveSection["sources"] }) {
+function SourceNote({ rows, sources, noImage }: { rows: CveRow[]; sources: CveSection["sources"]; noImage: boolean }) {
   const s = cveSources(rows);
   const feed = sources.version_match, inventory = sources.inventory;
   // Without a kernel tree, kernel CVEs are version matches like any other.
+  // An image scan reads the config from the image, so only the tree is asked for there.
   const kernelNote = !sources.kernel_vex && rows.some((r) => r.kernel)
-    ? <> · kernel CVEs: version match only, <Opt>--kernel-tree</Opt> for VEX</> : null;
+    ? noImage
+      ? <> · For kernel VEX, pass <Opt>--kernel-tree</Opt> and <Opt>--kernel-config</Opt></>
+      : <> · For kernel VEX, pass <Opt>--kernel-tree</Opt></>
+    : null;
   if (inventory) {
     return <span title="No SBOM, so there are no Fixed or Not affected statuses from it: every match shows as Affected unless the kernel check clears it.">
       No SBOM passed · {inventory === "kernel only" && "kernel CVEs only · "}
@@ -72,7 +78,7 @@ function SourceNote({ rows, sources }: { rows: CveRow[]; sources: CveSection["so
   }
   return (
     <span title={feed ? `Version match: ${feed.source}, updated ${feed.updated.slice(0, 10)}` : undefined}>
-      {s.sbom.toLocaleString()} listed in the SBOM · {s.matched.toLocaleString()} by version match (NVD, kernel CNA){kernelNote}
+      {s.sbom.toLocaleString()} in the SBOM · {s.matched.toLocaleString()} new by version match{kernelNote}
     </span>
   );
 }
@@ -94,7 +100,7 @@ function OfflineNote({ sources }: { sources: CveSection["sources"] }) {
 
 /** Fixed, Not affected and Affected on installed packages. Below, the Affected share is zoomed
  *  out to show CVSS 7+ and KEV inside it. */
-function Attention({ s, rows, sources }: { s: CveSection["summary"]; rows: CveRow[]; sources: CveSection["sources"] }) {
+function Attention({ s, rows, sources, noImage }: { s: CveSection["summary"]; rows: CveRow[]; sources: CveSection["sources"]; noImage: boolean }) {
   const kevChecked = !!sources.kev;
   const installed = rows.filter(onDevice);
   const fixed = installed.filter((r) => r.status === "fixed").length;
@@ -104,7 +110,7 @@ function Attention({ s, rows, sources }: { s: CveSection["summary"]; rows: CveRo
   const openShare = fixed + notAffected + open ? (100 * open) / (fixed + notAffected + open) : 0;
   const lensX = 1000 - (openShare * 10);
   return (
-    <Card title="CVEs in installed packages" hint={<SourceNote rows={rows} sources={sources} />} className="span-7">
+    <Card title={noImage ? "CVEs in SBOM packages" : "CVEs in installed packages"} hint={<SourceNote rows={rows} sources={sources} noImage={noImage} />} className="span-7">
       <div className="ig">
         <div className="ig-row"><span><span><b className="num">{sources.inventory ? "–" : fixed.toLocaleString()}</b>{sources.inventory ? "Fixed: needs an SBOM" : "Fixed"}</span>
           {notAffected > 0 && <span className="ig-ign"><b className="num">{notAffected.toLocaleString()}</b>Not affected</span>}</span><span><b className="num">{open.toLocaleString()}</b>Affected</span></div>
@@ -129,7 +135,7 @@ function Attention({ s, rows, sources }: { s: CveSection["summary"]; rows: CveRo
         </div>
         <div className="ig-stats">
           <div><div className="l"><i className="swatch" style={{ background: "var(--serious-soft-2)" }} />Affected</div>
-            <div className="n num">{open.toLocaleString()}</div><div className="f">in packages that ship</div></div>
+            <div className="n num">{open.toLocaleString()}</div><div className="f">{noImage ? "in SBOM packages" : "in packages that ship"}</div></div>
           <div><div className="l"><i className="swatch" style={{ background: "var(--serious)" }} />CVSS 7+</div>
             <div className="n num">{s.high.toLocaleString()}</div><div className="f">high or critical</div></div>
           <div><div className="l"><i className="swatch" style={{ background: "var(--critical)" }} />Known exploited</div>
@@ -137,7 +143,7 @@ function Attention({ s, rows, sources }: { s: CveSection["summary"]; rows: CveRo
         </div>
         {s.affected_not_shipped > 0 && (
           <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>
-            {s.affected_not_shipped} more affected CVE(s) are only on packages that don't ship, so they're left out.
+            {s.affected_not_shipped} more affected CVE(s) are only on {noImage ? "build-time components" : "packages that don't ship"}, so they're left out.
           </p>
         )}
       </div>
@@ -314,7 +320,7 @@ function KernelFiles({ a }: { a: CveAssessment }) {
   </>;
 }
 
-function verdict(r: CveRow, treeGiven: boolean, notes?: string) {
+function verdict(r: CveRow, treeGiven: boolean, noImage: boolean, notes?: string) {
   const a = assessmentOf(r);
   // The VEX file's statement decides, so it leads. Trowl's verdict follows only to disagree.
   const v = decider(r)?.vex;
@@ -338,11 +344,16 @@ function verdict(r: CveRow, treeGiven: boolean, notes?: string) {
   if (r.kernel) {
     return treeGiven
       ? <>Version match only. The CVE record names no source files, so the kernel tree couldn't be checked.</>
-      : <>Version match only. Pass <Opt>--kernel-tree</Opt> to Trowl for VEX analysis.</>;
+      : noImage
+        ? <>Version match only. Pass <Opt>--kernel-config</Opt> and <Opt>--kernel-tree</Opt> to Trowl for VEX analysis.</>
+        : <>Version match only. Pass <Opt>--kernel-tree</Opt> to Trowl for VEX analysis.</>;
+  }
+  const names = (cs: typeof r.carriers) => cs.map((c) => c.name).join(", ");
+  if (noImage && r.shipped !== "build") {
+    return <>The SBOM lists <b>{names(r.carriers)}</b>. No image was scanned, so whether it ships wasn't checked.</>;
   }
   const shipped = r.carriers.filter((c) => c.shipped === "yes");
   const missing = r.carriers.filter((c) => c.shipped !== "yes");
-  const names = (cs: typeof r.carriers) => cs.map((c) => c.name).join(", ");
   if (shipped.length && missing.length) {
     return <>Vulnerable <b>{names(shipped)}</b> ships in this image; {missing.length === 1 ? "one other carrier isn't" : `${missing.length} other carriers aren't`} installed.</>;
   }
@@ -381,7 +392,7 @@ function FixRows({ r }: { r: CveRow }) {
   </>;
 }
 
-function CveSheet({ r, sources, onClose }: { r: CveRow; sources: CveSection["sources"]; onClose: () => void }) {
+function CveSheet({ r, sources, noImage, onClose }: { r: CveRow; sources: CveSection["sources"]; noImage: boolean; onClose: () => void }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
@@ -437,15 +448,17 @@ function CveSheet({ r, sources, onClose }: { r: CveRow; sources: CveSection["sou
                 </div>
               ) : null}
             </div>
+            {noImage && c.shipped !== "build" ? <span className="chip muted" title={NEEDS_IMAGE}>Shipped —</span> : (
             <span className="chip">
               <i className="swatch" style={{ borderRadius: 999, background: c.shipped === "yes" ? "var(--good)" : c.shipped === "build" ? "var(--neutral)" : c.shipped === "no" ? "var(--critical)" : "var(--axis)" }} />
               {c.shipped === "yes" ? "Shipped" : c.shipped === "build" ? "Build time" : c.shipped === "no" ? "Not in image" : "Unknown"}
             </span>
+            )}
           </div>
         ))}
 
         <h4>Assessment</h4>
-        <div className="verdict">{verdict(r, !!sources.kernel_vex, notes)}</div>
+        <div className="verdict">{verdict(r, !!sources.kernel_vex, noImage, notes)}</div>
 
         {a && (
           <>
@@ -458,13 +471,14 @@ function CveSheet({ r, sources, onClose }: { r: CveRow; sources: CveSection["sou
   );
 }
 
-export default function Cves({ section, params }: { section: CveSection; params: URLSearchParams }) {
+export default function Cves({ section, noImage = false, params }: { section: CveSection; noImage?: boolean; params: URLSearchParams }) {
   const [q, setQ] = useState("");
   // ?disagree=1 opens on the SBOM disagreements across all statuses. The Overview links here.
   const [disagreeOnly, setDisagreeOnly] = useState(params.get("disagree") === "1");
   const [status, setStatus] = useState<string>(params.get("status") ?? (disagreeOnly ? "all" : "affected"));
   // Set by a link with ?shipped=no. Shows as a chip you can remove.
-  const [offImage, setOffImage] = useState(params.get("shipped") === "no");
+  // An SBOM-only scan knows of no package that is missing from an image, so it never applies.
+  const [offImage, setOffImage] = useState(!noImage && params.get("shipped") === "no");
   const [vector, setVector] = useState<string>("all");
   const [kevOnly, setKevOnly] = useState(false);
   const [kernelOnly, setKernelOnly] = useState(false);
@@ -524,7 +538,7 @@ export default function Cves({ section, params }: { section: CveSection; params:
   return (
     <div className="grid">
       {section.sources.offline && <OfflineNote sources={section.sources} />}
-      <Attention s={section.summary} rows={rows} sources={section.sources} />
+      <Attention s={section.summary} rows={rows} sources={section.sources} noImage={noImage} />
       <ByComponent s={section.summary} />
       <div className="span-12">
         <div className="toolbar">
@@ -541,6 +555,11 @@ export default function Cves({ section, params }: { section: CveSection; params:
           {offImage && (
             <button className="fchip on" onClick={() => setOffImage(false)} title="Show CVEs on every package">
               Not in image <X size={13} className="x-mark" />
+            </button>
+          )}
+          {noImage && (
+            <button className="fchip" disabled title={`${NEEDS_IMAGE}, so no package is known to be missing from it`}>
+              Not in image <span className="n">—</span>
             </button>
           )}
           {disagreements > 0 && (
@@ -588,7 +607,7 @@ export default function Cves({ section, params }: { section: CveSection; params:
                   <td><StatusLabel s={r.status} />{defies(r) && <sup className="cve-d" title={decider(r)?.vex?.overridden ? OVERRIDE_NOTE : decider(r)?.vex ? DEFIES_VEX_NOTE : DEFIES_NOTE}>≠</sup>}</td>
                   <td><Score r={r} /></td>
                   <td>{r.vector ? VECTOR[r.vector] : <span className="muted">–</span>}</td>
-                  <td className="c"><ShippedCell r={r} /></td>
+                  <td className="c"><ShippedCell r={r} noImage={noImage} /></td>
                   <td className="c">{r.kev ? <span className="kev-t">KEV</span> : <span className="muted">–</span>}</td>
                 </tr>
               ))}
@@ -601,7 +620,7 @@ export default function Cves({ section, params }: { section: CveSection; params:
         {shown.some((r) => r.carriers[0]?.backport) && <p className="cve-foot">B {BACKPORT_NOTE}</p>}
         {page.pager}
       </div>
-      {open && <CveSheet r={open} sources={section.sources} onClose={() => setOpen(null)} />}
+      {open && <CveSheet r={open} sources={section.sources} noImage={noImage} onClose={() => setOpen(null)} />}
     </div>
   );
 }

@@ -198,8 +198,9 @@ func globSorted(dir, pattern string) []string {
 }
 
 func FindConfig(rootfs, kernelConfig string) (string, *pyjson.Obj) {
+	// An empty rootfs is a scan without an image. Resolving paths in it would read the host's.
 	boot := py.InRoot(rootfs, "boot")
-	if py.IsDir(boot) {
+	if rootfs != "" && py.IsDir(boot) {
 		configs := globSorted(boot, "config-*")
 		for i := len(configs) - 1; i >= 0; i-- {
 			name := "/boot/" + filepath.Base(configs[i])
@@ -284,6 +285,9 @@ func verLess(a, b []int) bool {
 }
 
 func ModulesVersion(rootfs string) string {
+	if rootfs == "" { // no image, and not the host's modules
+		return ""
+	}
 	mods := py.InRoot(rootfs, "lib/modules")
 	var names []string
 	if py.IsDir(mods) {

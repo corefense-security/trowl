@@ -28,9 +28,12 @@ var moduleSuffixes = []string{".ko", ".ko.gz", ".ko.xz", ".ko.zst"}
 // ReadModules reads the modules the image at rootfs ships for the kernel
 // release, such as 6.18.52. It is nil when the image has no module directory
 // for that release, or more than one, as then nothing tells which modules
-// the kernel loads. A directory with no modules is still read, and the image
-// then ships none.
+// the kernel loads, and when rootfs is "" (a scan without an image). A
+// directory with no modules is still read, and the image then ships none.
 func ReadModules(rootfs, release string) *Modules {
+	if rootfs == "" { // a scan without an image: nothing tells which modules ship
+		return nil
+	}
 	entries, _ := os.ReadDir(py.InRoot(rootfs, "lib/modules"))
 	var dirs []string
 	for _, e := range entries {

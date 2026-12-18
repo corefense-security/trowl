@@ -43,8 +43,15 @@ type Options struct {
 	Started      time.Time // when the scan began, including unpacking (zero means when Run was called)
 }
 
+// The scan modes, as the report's "mode" names them.
+const (
+	ModeImage = "image" // an image, with or without an SBOM
+	ModeSBOM  = "sbom"  // an SBOM (and VEX) without an image
+)
+
 type Result struct {
 	Report     *pyjson.Obj
+	Mode       string
 	Findings   []model.Finding
 	Files      int
 	Binaries   int
@@ -53,12 +60,11 @@ type Result struct {
 	OpenVEX    *openvex.Doc // nil when no CVEs were checked
 }
 
+// Run scans an unpacked image, with its SBOM when one is given.
 func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
-	started := opt.Started
-	if started.IsZero() {
-		started = time.Now()
+	if opt.Started.IsZero() {
+		opt.Started = time.Now()
 	}
-	opt.Started = started
 	rootfs := u.Rootfs
 	var findings []model.Finding
 	binaries := []any{}
@@ -117,104 +123,33 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		st.Fail("not found")
 	}
 
-	// An OpenVEX file is read now, so a broken one stops the scan before the slow part. It is
-	// applied once the CVEs are known. A CycloneDX VEX belongs to its SBOM and is applied with it.
-	var userVEX *openvex.Doc
-	cdxVEX := ""
-	if opt.VEX != "" {
-		raw, err := os.ReadFile(opt.VEX)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case openvex.Is(raw):
-			st = status.Start("reading VEX")
-			if userVEX, err = openvex.Read(opt.VEX); err != nil {
-				st.Fail("")
-				return nil, err
-			}
-			st.Ok(fmt.Sprintf("OpenVEX, %d statements", len(userVEX.Statements)))
-		case opt.SBOM == "":
-			return nil, fmt.Errorf("%s: not an OpenVEX document, and a CycloneDX VEX needs --sbom", py.CleanPath(opt.VEX))
-		default:
-			cdxVEX = opt.VEX
-		}
+	userVEX, cdxVEX, err := readVEX(opt)
+	if err != nil {
+		return nil, err
 	}
 
 	var sbomSection, cves *pyjson.Obj
 	var vexOut *openvex.Doc
-	var sb *sbom.Sbom
 	if opt.SBOM != "" {
-		st = status.Start("reading SBOM")
-		sb, err = sbom.Load(opt.SBOM)
+		sb, err := loadSBOM(opt, cdxVEX)
 		if err != nil {
-			st.Fail("")
 			return nil, err
 		}
-		if len(sb.PackageOrder) == 0 {
-			st.Fail("")
-			return nil, fmt.Errorf("%s lists no components", py.CleanPath(opt.SBOM))
-		}
-		format := sb.Format
-		if sb.Documents > 0 {
-			format += fmt.Sprintf(" (%d documents)", sb.Documents)
-		}
-		if sb.Producer != "" {
-			format += " from " + sb.Producer
-		}
-		detail := fmt.Sprintf("%s, %d components", format, len(sb.PackageOrder))
-		if sb.VEXSkipped > 0 {
-			detail += fmt.Sprintf(", %d VEX refs skipped (unlisted component or another BOM)", sb.VEXSkipped)
-		}
-		st.Ok(detail)
-		if cdxVEX != "" {
-			st = status.Start("reading VEX")
-			res, err := sbom.LoadVEX(sb, cdxVEX)
-			if err != nil {
-				st.Fail("")
-				return nil, err
-			}
-			detail := fmt.Sprintf("%d statements, %d applied", res.Statements, res.Applied)
-			if res.Skipped > 0 {
-				detail += fmt.Sprintf(", %d skipped for another BOM or component", res.Skipped)
-			}
-			st.Ok(detail)
-		}
 		st = status.Start("matching SBOM to image")
-		if err := checkKernelVersion(sb, kconfig.ModulesVersion(rootfs)); err != nil {
+		if err := checkKernelVersion(sb, kconfig.ModulesVersion(rootfs), "/lib/modules has"); err != nil {
 			st.Fail("")
 			return nil, err
 		}
 		cmp := sbom.Compare(sb, rootfs, u.OtherPartitions)
 		modulePackages(rootfs, kernelSection, sb)
 		findings = append(findings, cmp.Findings...)
-		roles := pyjson.NewCounter()
-		for _, pid := range sb.PackageOrder {
-			roles.Add(sb.Packages[pid].Role, 1)
-		}
-		type rs struct{ role, status string }
-		statusN := map[rs]int{}
-		for _, pid := range cmp.Status.Keys {
-			statusN[rs{sb.Packages[pid].Role, cmp.Status.Of(pid)}]++
-		}
-		keys := make([]rs, 0, len(statusN))
-		for k := range statusN {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if keys[i].role != keys[j].role {
-				return keys[i].role < keys[j].role
-			}
-			return keys[i].status < keys[j].status
-		})
-		statusCounts := pyjson.New()
-		for _, k := range keys {
-			statusCounts.Set(k.role+":"+k.status, statusN[k])
-		}
+		var statusN map[[2]string]int
+		sbomSection, statusN = sbomReport(sb, cmp, opt.SBOM)
 		// Counted the same way as the Overview. A package with no files can't be seen either way.
-		shipped := statusN[rs{"package", "present"}] + statusN[rs{"package", "modified"}] + statusN[rs{"package", "partial"}]
-		inImage := fmt.Sprintf("%d of %d packages in image", shipped, shipped+statusN[rs{"package", "absent"}])
-		if shipped+statusN[rs{"package", "absent"}] == 0 {
+		n := func(s string) int { return statusN[[2]string{"package", s}] }
+		shipped := n("present") + n("modified") + n("partial")
+		inImage := fmt.Sprintf("%d of %d packages in image", shipped, shipped+n("absent"))
+		if shipped+n("absent") == 0 {
 			// CycloneDX SBOMs often list no files.
 			st.Ok("the SBOM lists no files, so presence isn't checked")
 		} else if shipped == 0 {
@@ -222,17 +157,6 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		} else {
 			st.Ok(inImage)
 		}
-		sbomSection = pyjson.O(
-			"file", py.CleanPath(opt.SBOM),
-			"name", sb.Name,
-			"format", sb.Format,
-			"documents", sb.Documents,
-			"producer", sb.Producer,
-			"components", roles,
-			"status_counts", statusCounts,
-			"not_present", cmp.NotPresent,
-			"graph", sbom.Graph(sb, cmp.Status),
-		)
 		cves, vexOut, err = cveSection(sb, cmp.Status, rootfs, opt, userVEX)
 	} else if inv, presence := imageInventory(rootfs, kernelVersion(kernelSection)); inv != nil {
 		cves, vexOut, err = cveSection(inv, presence, rootfs, opt, userVEX)
@@ -243,6 +167,206 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		return nil, err
 	}
 
+	notes := u.Notes
+	if notes == nil {
+		notes = []string{}
+	}
+	return assemble(assembly{
+		mode:     ModeImage,
+		image:    pyjson.O("path", py.CleanPath(image), "format", u.SourceFormat, "files", fileCount, "notes", notes),
+		format:   u.SourceFormat,
+		files:    fileCount,
+		findings: findings, binaries: binaries, fstab: fstabEntries, kernel: kernelSection,
+		sbom: sbomSection, cves: cves, vexOut: vexOut,
+	}, opt), nil
+}
+
+// RunSBOM analyses an SBOM, and its VEX when given, without an image. There is nothing to compare
+// the SBOM with, so components count as possibly shipped unless the SBOM says they are only used
+// at build time. CVEs are matched from the SBOM's CPEs as in an image scan. A kernel config given
+// with --kernel-config is checked for hardening and, with --kernel-tree, gives kernel CVEs their VEX.
+func RunSBOM(opt Options) (*Result, error) {
+	if opt.Started.IsZero() {
+		opt.Started = time.Now()
+	}
+	if opt.SBOM == "" {
+		return nil, fmt.Errorf("a scan without an image needs --sbom")
+	}
+	var findings []model.Finding
+	var kernelSection *pyjson.Obj
+	if opt.KernelConfig != "" {
+		st := status.Start("reading kernel config")
+		var kernelFindings []model.Finding
+		var err error
+		kernelSection, kernelFindings, err = kconfig.Check("", opt.KernelConfig, opt.KernelPolicy)
+		if err != nil {
+			st.Fail("")
+			return nil, err
+		}
+		if kernelSection.G("source") == nil {
+			st.Fail("")
+			return nil, fmt.Errorf("--kernel-config: %s is not a file", py.CleanPath(opt.KernelConfig))
+		}
+		// Modules are read from an image, so there are none to report.
+		kernelSection.Set("modules", nil)
+		findings = append(findings, kernelFindings...)
+		st.Ok(py.CleanPath(opt.KernelConfig))
+	}
+
+	userVEX, cdxVEX, err := readVEX(opt)
+	if err != nil {
+		return nil, err
+	}
+	sb, err := loadSBOM(opt, cdxVEX)
+	if err != nil {
+		return nil, err
+	}
+	if kernelSection != nil {
+		// A config for another kernel would judge the wrong build's options and CVEs.
+		if err := checkKernelVersion(sb, kernelVersion(kernelSection), "--kernel-config is for"); err != nil {
+			return nil, err
+		}
+	}
+	cmp := sbom.Declared(sb)
+	findings = append(findings, cmp.Findings...)
+	sbomSection, _ := sbomReport(sb, cmp, opt.SBOM)
+	cves, vexOut, err := cveSection(sb, cmp.Status, "", opt, userVEX)
+	if err != nil {
+		return nil, err
+	}
+	var kernel any
+	if kernelSection != nil {
+		kernel = kernelSection
+	}
+	return assemble(assembly{
+		mode: ModeSBOM, format: "SBOM",
+		findings: findings, binaries: []any{}, fstab: []any{}, kernel: kernel,
+		sbom: sbomSection, cves: cves, vexOut: vexOut,
+	}, opt), nil
+}
+
+// readVEX reads an OpenVEX file now, so a broken one stops the scan before the slow part. It is
+// applied once the CVEs are known. A CycloneDX VEX belongs to its SBOM and is returned as
+// cdxVEX, to be read with it.
+func readVEX(opt Options) (userVEX *openvex.Doc, cdxVEX string, err error) {
+	if opt.VEX == "" {
+		return nil, "", nil
+	}
+	raw, err := os.ReadFile(opt.VEX)
+	if err != nil {
+		return nil, "", err
+	}
+	switch {
+	case openvex.Is(raw):
+		st := status.Start("reading VEX")
+		if userVEX, err = openvex.Read(opt.VEX); err != nil {
+			st.Fail("")
+			return nil, "", err
+		}
+		st.Ok(fmt.Sprintf("OpenVEX, %d statements", len(userVEX.Statements)))
+		return userVEX, "", nil
+	case opt.SBOM == "":
+		return nil, "", fmt.Errorf("%s: not an OpenVEX document, and a CycloneDX VEX needs --sbom", py.CleanPath(opt.VEX))
+	}
+	return nil, opt.VEX, nil
+}
+
+// loadSBOM reads the SBOM, and the CycloneDX VEX kept apart from it when cdxVEX names one.
+func loadSBOM(opt Options, cdxVEX string) (*sbom.Sbom, error) {
+	st := status.Start("reading SBOM")
+	sb, err := sbom.Load(opt.SBOM)
+	if err != nil {
+		st.Fail("")
+		return nil, err
+	}
+	if len(sb.PackageOrder) == 0 {
+		st.Fail("")
+		return nil, fmt.Errorf("%s lists no components", py.CleanPath(opt.SBOM))
+	}
+	format := sb.Format
+	if sb.Documents > 0 {
+		format += fmt.Sprintf(" (%d documents)", sb.Documents)
+	}
+	if sb.Producer != "" {
+		format += " from " + sb.Producer
+	}
+	detail := fmt.Sprintf("%s, %d components", format, len(sb.PackageOrder))
+	if sb.VEXSkipped > 0 {
+		detail += fmt.Sprintf(", %d VEX refs skipped (unlisted component or another BOM)", sb.VEXSkipped)
+	}
+	st.Ok(detail)
+	if cdxVEX != "" {
+		st = status.Start("reading VEX")
+		res, err := sbom.LoadVEX(sb, cdxVEX)
+		if err != nil {
+			st.Fail("")
+			return nil, err
+		}
+		detail := fmt.Sprintf("%d statements, %d applied", res.Statements, res.Applied)
+		if res.Skipped > 0 {
+			detail += fmt.Sprintf(", %d skipped for another BOM or component", res.Skipped)
+		}
+		st.Ok(detail)
+	}
+	return sb, nil
+}
+
+// sbomReport builds the report's SBOM section. It also returns the number of components per
+// role and status.
+func sbomReport(sb *sbom.Sbom, cmp *sbom.Comparison, file string) (*pyjson.Obj, map[[2]string]int) {
+	roles := pyjson.NewCounter()
+	for _, pid := range sb.PackageOrder {
+		roles.Add(sb.Packages[pid].Role, 1)
+	}
+	statusN := map[[2]string]int{}
+	for _, pid := range cmp.Status.Keys {
+		statusN[[2]string{sb.Packages[pid].Role, cmp.Status.Of(pid)}]++
+	}
+	keys := make([][2]string, 0, len(statusN))
+	for k := range statusN {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i][0] != keys[j][0] {
+			return keys[i][0] < keys[j][0]
+		}
+		return keys[i][1] < keys[j][1]
+	})
+	statusCounts := pyjson.New()
+	for _, k := range keys {
+		statusCounts.Set(k[0]+":"+k[1], statusN[k])
+	}
+	return pyjson.O(
+		"file", py.CleanPath(file),
+		"name", sb.Name,
+		"format", sb.Format,
+		"documents", sb.Documents,
+		"producer", sb.Producer,
+		"components", roles,
+		"status_counts", statusCounts,
+		"not_present", cmp.NotPresent,
+		"graph", sbom.Graph(sb, cmp.Status),
+	), statusN
+}
+
+// assembly is what a scan found, for assemble to put in the report.
+type assembly struct {
+	mode     string
+	image    any // the image's path, format, file count and notes; nil without an image
+	format   string
+	files    int
+	findings []model.Finding
+	binaries []any
+	fstab    any
+	kernel   any // *pyjson.Obj, or nil
+	sbom     *pyjson.Obj
+	cves     *pyjson.Obj
+	vexOut   *openvex.Doc
+}
+
+// assemble sorts the findings, builds the report and writes the Overview summary.
+func assemble(a assembly, opt Options) *Result {
+	findings := a.findings
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
 		if a.Check != b.Check {
@@ -256,55 +380,54 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		byCheck.Add(f.Check, 1)
 		findingObjs[i] = f.Obj()
 	}
-	for _, b := range binaries {
+	for _, b := range a.binaries {
 		elfKinds.Add(b.(*pyjson.Obj).G("kind").(string), 1)
 	}
-	notes := u.Notes
-	if notes == nil {
-		notes = []string{}
-	}
 	var sbomOut, cvesOut any
-	if sbomSection != nil {
-		sbomOut = sbomSection
+	if a.sbom != nil {
+		sbomOut = a.sbom
 	}
-	if cves != nil {
-		cvesOut = cves
+	if a.cves != nil {
+		cvesOut = a.cves
 	}
+	kernelObj, _ := a.kernel.(*pyjson.Obj)
 	result := pyjson.O(
 		"tool", pyjson.O("name", "trowl", "version", model.Version),
-		"image", pyjson.O("path", py.CleanPath(image), "format", u.SourceFormat, "files", fileCount, "notes", notes),
+		"mode", a.mode,
+		"image", a.image,
 		"summary", pyjson.O(
 			"by_check", byCheck,
 			"elf", elfKinds,
-			"scanned_at", started.UTC().Format(time.RFC3339),
+			"scanned_at", opt.Started.UTC().Format(time.RFC3339),
 			"duration_s", nil,
 		),
 		"findings", findingObjs,
-		"binaries", binaries,
-		"fstab", fstabEntries,
-		"kernel", kernelSection,
+		"binaries", a.binaries,
+		"fstab", a.fstab,
+		"kernel", a.kernel,
 		"sbom", sbomOut,
 		"cves", cvesOut,
 		"overview", nil,
 	)
 	if opt.Model != "" && opt.CacheDir != "" {
-		st = status.Start("writing overview")
+		st := status.Start("writing overview")
 		runner := llm.NewRunner(opt.Model, opt.CacheDir, opt.Network)
 		defer runner.Close()
-		if ov := llm.Overview(runner, overviewFacts(findingObjs, binaries, kernelSection, sbomSection, cves)); ov != nil {
+		facts := overviewFacts(findingObjs, a.binaries, kernelObj, a.sbom, a.cves, a.mode == ModeImage)
+		if ov := llm.Overview(runner, facts); ov != nil {
 			result.Set("overview", ov)
 			st.Ok(llm.Models[opt.Model].Label)
 		} else {
 			st.Fail("no model output")
 		}
 	}
-	result.G("summary").(*pyjson.Obj).Set("duration_s", py.Round2(time.Since(started).Seconds()))
-	res := &Result{Report: result, Findings: findings, Files: fileCount, Binaries: len(binaries),
-		Format: u.SourceFormat, OpenVEX: vexOut}
-	if sbomSection != nil {
-		res.SbomCounts = sbomSection.G("status_counts").(*pyjson.Obj)
+	result.G("summary").(*pyjson.Obj).Set("duration_s", py.Round2(time.Since(opt.Started).Seconds()))
+	res := &Result{Report: result, Mode: a.mode, Findings: findings, Files: a.files, Binaries: len(a.binaries),
+		Format: a.format, OpenVEX: a.vexOut}
+	if a.sbom != nil {
+		res.SbomCounts = a.sbom.G("status_counts").(*pyjson.Obj)
 	}
-	return res, nil
+	return res
 }
 
 func truthy(v any) bool {
@@ -323,10 +446,18 @@ func truthy(v any) bool {
 
 // overviewFacts are the facts the model interprets for the Overview summary. Every number is
 // computed here, and the model only explains them. Keys are numbered in the order to cover them.
-func overviewFacts(findings []any, binaries []any, kernel, sb, cv *pyjson.Obj) *pyjson.Obj {
+// Without an image (image false) there are no filesystems, binaries or package presence to cover.
+func overviewFacts(findings []any, binaries []any, kernel, sb, cv *pyjson.Obj, image bool) *pyjson.Obj {
 	facts := pyjson.New()
 	sv := pyjson.New()
-	if sb != nil {
+	if sb != nil && !image {
+		packages := 0
+		if c, ok := sb.G("components").(*pyjson.Counter); ok {
+			packages = c.Get("package")
+		}
+		sv.Set("Packages in the SBOM", packages)
+		sv.Set("Package presence", "Not checked: the scan had the SBOM without an image, so any package may ship")
+	} else if sb != nil {
 		sc := sb.G("status_counts").(*pyjson.Obj)
 		n := func(k string) int {
 			v, _ := sc.G(k).(int)
@@ -365,6 +496,9 @@ func overviewFacts(findings []any, binaries []any, kernel, sb, cv *pyjson.Obj) *
 			"Attack-surface options enabled that should be off", exposed,
 			"Hardening options missing that should be on", weak,
 		))
+	}
+	if !image {
+		return facts
 	}
 	mountIssues := []string{}
 	var secretPaths []string
@@ -728,9 +862,10 @@ func secretDirs(paths []string, limit int) *pyjson.Obj {
 
 var kernelRelease = regexp.MustCompile(`^\d+(\.\d+)*`)
 
-// checkKernelVersion stops the scan when the SBOM's kernel isn't the one in /lib/modules. The
-// SBOM then describes a different build, and every CVE from it would be for the wrong kernel.
-func checkKernelVersion(sb *sbom.Sbom, modules string) error {
+// checkKernelVersion stops the scan when the SBOM's kernel isn't the given one, found in the
+// image's /lib/modules or a kernel config's header, which where names. The SBOM then describes a
+// different build, and every CVE from it would be for the wrong kernel.
+func checkKernelVersion(sb *sbom.Sbom, modules, where string) error {
 	if modules == "" {
 		return nil
 	}
@@ -753,7 +888,7 @@ func checkKernelVersion(sb *sbom.Sbom, modules string) error {
 		listed = append(listed, v)
 	}
 	sort.Strings(listed)
-	return fmt.Errorf("kernel version mismatch: the SBOM lists %s but /lib/modules has %s", strings.Join(listed, ", "), modules)
+	return fmt.Errorf("kernel version mismatch: the SBOM lists %s but %s %s", strings.Join(listed, ", "), where, modules)
 }
 
 // kernelVersion is the version the kernel check found, from the kernel config's header or else
@@ -958,15 +1093,19 @@ func cveSection(sb *sbom.Sbom, presence *sbom.Status, rootfs string, opt Options
 }
 
 // assessKernel sets the VEX status of the kernel's CVEs from the config gates of the files their
-// CNA records name. It returns what was read and what it decided, for the report's sources, or nil
-// when nothing ran. A tree that can't be used stops the scan. Otherwise the user asked for a check
-// that didn't run, and the report would look as if it had.
+// CNA records name. That needs both the kernel's source tree and its config, which comes from the
+// image or else --kernel-config (only --kernel-config without an image, when rootfs is ""). When
+// either is missing it warns, and the kernel's CVEs stay version matches. It returns what was read
+// and what it decided, for the report's sources, or nil when nothing ran. A tree that can't be
+// used stops the scan. Otherwise the user asked for a check that didn't run, and the report would
+// look as if it had.
 func assessKernel(sb *sbom.Sbom, feed *nvd.Result, rootfs string, opt Options) (any, error) {
 	if len(sb.KernelComponents()) == 0 {
 		return nil, nil
 	}
-	if opt.KernelTree == "" {
-		status.Warn("kernel CVEs stay version matches: pass --kernel-tree to check their config gates")
+	text, source := kconfig.FindConfig(rootfs, opt.KernelConfig)
+	if msg := kernelVEXMissing(opt.KernelTree != "", source != nil, rootfs != ""); msg != "" {
+		status.Warn("%s", msg)
 		return nil, nil
 	}
 	if feed == nil {
@@ -974,11 +1113,6 @@ func assessKernel(sb *sbom.Sbom, feed *nvd.Result, rootfs string, opt Options) (
 		return nil, nil
 	}
 	st := status.Start("checking kernel config gates")
-	text, source := kconfig.FindConfig(rootfs, opt.KernelConfig)
-	if source == nil {
-		st.Fail("")
-		return nil, fmt.Errorf("--kernel-tree needs the kernel's config, and the image has none: pass --kernel-config")
-	}
 	ev, err := vex.NewKernel(opt.KernelTree, []byte(text))
 	if err != nil {
 		st.Fail("")
@@ -994,7 +1128,10 @@ func assessKernel(sb *sbom.Sbom, feed *nvd.Result, rootfs string, opt Options) (
 	}
 	// Code the config compiles only into modules is in the image only if the module is.
 	modules := vex.ReadModules(rootfs, ev.Version())
-	if modules == nil {
+	switch {
+	case rootfs == "":
+		status.Warn("no image to read kernel modules from: code compiled only into modules counts as shipped")
+	case modules == nil:
 		status.Warn(fmt.Sprintf("no single /lib/modules/%s* in the image: code compiled only into modules counts as shipped", ev.Version()))
 	}
 	ev.SetModules(modules)
@@ -1012,6 +1149,24 @@ func assessKernel(sb *sbom.Sbom, feed *nvd.Result, rootfs string, opt Options) (
 		"modules", modulesDir,
 		"sbom_assessed", sb.AssessesKernel(), "not_affected", n.NotAffected, "affected", n.Affected, "undecided", n.Undecided,
 		"no_files", n.NoFiles, "defies_sbom", n.Defies), nil
+}
+
+// kernelVEXMissing says why kernel CVEs get no VEX from Trowl, which needs both the kernel tree
+// and its config, or "" when both are there. image says whether the config could come from an image.
+func kernelVEXMissing(tree, config, image bool) string {
+	switch {
+	case tree && config:
+		return ""
+	case tree && image:
+		return "no kernel VEX: --kernel-tree needs the kernel's config, and the image has none: pass --kernel-config"
+	case tree:
+		return "no kernel VEX: --kernel-tree needs --kernel-config, the config of the kernel the SBOM lists"
+	case config:
+		return "no kernel VEX: pass --kernel-tree, the kernel's source tree, to check kernel CVEs against the config"
+	case image:
+		return "kernel CVEs stay version matches: pass --kernel-tree (and --kernel-config when the image has no config) for a VEX analysis"
+	}
+	return "kernel CVEs stay version matches: pass --kernel-config and --kernel-tree for a VEX analysis"
 }
 
 // offlineNote identifies cached feed dates and missing advisory links.
