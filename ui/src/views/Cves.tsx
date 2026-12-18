@@ -47,6 +47,15 @@ const NAME_ONLY_NOTE = "The SBOM's CPE names no vendor, so this matched on the p
 /** Every carrier matched by name alone. One carrier with a vendor behind it makes the CVE stand. */
 const nameOnly = (r: CveRow) => r.carriers.every((c) => c.name_only);
 
+const REJECTED_NOTE = "NVD has rejected this CVE. The status is still the one the SBOM or VEX file gives.";
+
+/** Styling for the CVE ID: grey if NVD rejected it, else amber if it matched by name alone. */
+function idMark(r: CveRow) {
+  if (r.rejected) return { className: "cve-rejected", title: REJECTED_NOTE };
+  if (nameOnly(r)) return { className: "cve-name-only", title: NAME_ONLY_NOTE };
+  return {};
+}
+
 /** Whether a CVE's package may be on the device. An unknown one can't be ruled out. */
 const onDevice = (r: CveRow) => r.shipped !== "build" && r.shipped !== "no";
 
@@ -404,7 +413,7 @@ function CveSheet({ r, sources, noImage, onClose }: { r: CveRow; sources: CveSec
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={r.id}>
         <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
-        <h3><code className={nameOnly(r) ? "cve-name-only" : undefined} style={{ fontSize: 15 }}>{r.id}</code></h3>
+        <h3><code {...idMark(r)} style={{ fontSize: 15 }}>{r.id}</code></h3>
         {r.links && r.links.length > 0 && (
           <div className="adv-pills">
             {r.links.map((l) => (
@@ -424,7 +433,13 @@ function CveSheet({ r, sources, noImage, onClose }: { r: CveRow; sources: CveSec
 
         <h4>Details</h4>
         <div className="kv">
-          <span>Status</span><StatusCell r={r} a={a} inventory={!!sources.inventory} />
+          <span>Status</span>{r.rejected ? (
+            // Rejection is a flag, so it goes under the status line like another source's opinion.
+            <span className="st-stack" title={REJECTED_NOTE}>
+              <StatusCell r={r} a={a} inventory={!!sources.inventory} />
+              <span><span className="st"><i className="dot" style={{ background: "var(--neutral)" }} />Rejected</span><span className="muted"> (NVD) · withdrawn</span></span>
+            </span>
+          ) : <StatusCell r={r} a={a} inventory={!!sources.inventory} />}
           <FixRows r={r} />
           <span>CVSS</span><span>{r.cvss?.vector ? <span className="vs">{r.cvss.vector}</span> : <span className="muted">not scored</span>}</span>
           <span>KEV</span><span>{!sources.kev ? <span className="muted">not checked</span> : r.kev
@@ -458,7 +473,10 @@ function CveSheet({ r, sources, noImage, onClose }: { r: CveRow; sources: CveSec
         ))}
 
         <h4>Assessment</h4>
-        <div className="verdict">{verdict(r, !!sources.kernel_vex, noImage, notes)}</div>
+        <div className="verdict">
+          {verdict(r, !!sources.kernel_vex, noImage, notes)}
+          {r.rejected && <> NVD has since rejected this CVE, so it may not be a vulnerability at all.</>}
+        </div>
 
         {a && (
           <>
@@ -475,6 +493,7 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
   const [q, setQ] = useState("");
   // ?disagree=1 opens on the SBOM disagreements across all statuses. The Overview links here.
   const [disagreeOnly, setDisagreeOnly] = useState(params.get("disagree") === "1");
+  const [rejectedOnly, setRejectedOnly] = useState(false);
   const [status, setStatus] = useState<string>(params.get("status") ?? (disagreeOnly ? "all" : "affected"));
   // Set by a link with ?shipped=no. Shows as a chip you can remove.
   // An SBOM-only scan knows of no package that is missing from an image, so it never applies.
@@ -488,6 +507,7 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
   const [open, setOpen] = useState<CveRow | null>(null);
   const rows = section.rows;
   const disagreements = useMemo(() => rows.filter(defies).length, [rows]);
+  const rejected = useMemo(() => rows.filter((r) => r.rejected).length, [rows]);
   const unmapped = section.unmapped ?? [];
   // Without an SBOM every row is a version match, so the mark would say nothing.
   const outsideSbom = (r: CveRow) => !section.sources.inventory && r.carriers.every((c) => c.source === "version-match" && !c.sbom_unstated);
@@ -502,7 +522,7 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
   // or the Overview's "CVEs not in image".
   const inScope = (r: CveRow) => inView(r) && (buildTime || offImage || r.status !== "affected" || onDevice(r));
   const byStatus = useMemo(() => rows.filter((r) => (status === "all" ? inView(r) : r.status === status && inScope(r)) &&
-    (!disagreeOnly || defies(r))), [rows, status, offImage, buildTime, disagreeOnly]);
+    (!disagreeOnly || defies(r)) && (!rejectedOnly || r.rejected)), [rows, status, offImage, buildTime, disagreeOnly, rejectedOnly]);
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return byStatus.filter((r) => (vector === "all" || r.vector === vector) && (!kevOnly || r.kev) && (!kernelOnly || r.kernel) &&
@@ -571,6 +591,14 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
               {disagreeOnly && <X size={13} className="x-mark" />}
             </button>
           )}
+          {rejected > 0 && (
+            // Rejected CVEs can have any status, so turning this on switches to All, as Disagreements does.
+            <button className={`fchip ${rejectedOnly ? "on" : ""}`} title={REJECTED_NOTE}
+              onClick={() => { if (!rejectedOnly) setStatus("all"); setRejectedOnly(!rejectedOnly); }}>
+              Rejected <span className="n">{rejected}</span>
+              {rejectedOnly && <X size={13} className="x-mark" />}
+            </button>
+          )}
           <span className="spacer" />
           <span className="muted num">{shown.length.toLocaleString()} CVEs{mapRows.length > 0 && ` · ${mapRows.length.toLocaleString()} need mapping`}</span>
           {section.sources.openvex && (
@@ -598,7 +626,7 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
                 </tr>
               ) : (
                 <tr key={r.id} className={`clickable ${open?.id === r.id ? "sel" : ""}`} onClick={() => setOpen(r)}>
-                  <td><code className={nameOnly(r) ? "cve-name-only" : undefined} title={nameOnly(r) ? NAME_ONLY_NOTE : undefined}>{r.id}</code>{outsideSbom(r) && <span className="cve-star" title={OUTSIDE_NOTE}>*</span>}</td>
+                  <td><code {...idMark(r)}>{r.id}</code>{outsideSbom(r) && <span className="cve-star" title={OUTSIDE_NOTE}>*</span>}</td>
                   <td>
                     <code>{r.carriers[0]?.name}</code> <span className="muted">{r.carriers[0]?.version}</span>
                     {r.carriers.length > 1 && <span className="muted"> +{r.carriers.length - 1}</span>}
@@ -616,7 +644,8 @@ export default function Cves({ section, noImage = false, params }: { section: Cv
           {shown.length === 0 && <div className="empty">No CVEs match these filters.</div>}
         </div>
         {shown.some(outsideSbom) && <p className="cve-foot">* {OUTSIDE_NOTE}</p>}
-        {shown.some(nameOnly) && <p className="cve-foot"><code className="cve-name-only">CVE-XXXX-YYYY</code> {NAME_ONLY_NOTE}</p>}
+        {shown.some((r) => r.rejected) && <p className="cve-foot"><code className="cve-rejected">CVE-XXXX-YYYY</code> {REJECTED_NOTE}</p>}
+        {shown.some((r) => nameOnly(r) && !r.rejected) && <p className="cve-foot"><code className="cve-name-only">CVE-XXXX-YYYY</code> {NAME_ONLY_NOTE}</p>}
         {shown.some((r) => r.carriers[0]?.backport) && <p className="cve-foot">B {BACKPORT_NOTE}</p>}
         {page.pager}
       </div>

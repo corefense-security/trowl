@@ -262,3 +262,36 @@ func TestCycloneDXFileStatement(t *testing.T) {
 		t.Errorf("with --override Trowl's compiled verdict decides, got %s", st)
 	}
 }
+
+// A Yocto statement links to the recipe with its PN and PV, and only to a recipe: a binary
+// package of the same name and version doesn't match. A later statement on a pair wins.
+func TestApplyYoctoVEX(t *testing.T) {
+	sb := vexSbom()
+	sb.Packages["inventory/busybox"].Role = "recipe"
+	sb.Packages["inventory/openssl"].Role = "package"
+	yocto := func(cve, status string) *openvex.Statement {
+		return &openvex.Statement{Vulnerability: openvex.Vulnerability{Name: cve}, Status: status}
+	}
+	busybox := &openvex.YoctoRecipe{Name: "busybox", Version: "1.36.1",
+		Statements: []*openvex.Statement{yocto("CVE-3", "affected"), yocto("CVE-3", "fixed"), yocto("CVE-9", "fixed")}}
+	openssl := &openvex.YoctoRecipe{Name: "openssl", Version: "3.0.15", Statements: []*openvex.Statement{yocto("CVE-1", "fixed")}}
+	oldBusybox := &openvex.YoctoRecipe{Name: "busybox", Version: "1.35.0", Statements: []*openvex.Statement{yocto("CVE-3", "fixed")}}
+	doc := &openvex.Doc{Yocto: []*openvex.YoctoRecipe{busybox, openssl, oldBusybox}}
+	for _, r := range doc.Yocto {
+		doc.Statements = append(doc.Statements, r.Statements...)
+	}
+	n := sb.ApplyYoctoVEX(doc)
+	if n.Statements != 5 || n.Applied != 2 || n.NoCVE != 1 || n.NoProduct != 2 {
+		t.Errorf("counts %+v, want 2 applied, 1 no_cve, 2 no_product", n)
+	}
+	u := sb.UserVEXOf("CVE-3", "inventory/busybox")
+	if u == nil || u.Stmt.Status != "fixed" || u.Link != "recipe" {
+		t.Errorf("CVE-3 on the busybox recipe: %+v, want the later fixed, linked by recipe", u)
+	}
+	if u.Product.ID != "cpe:2.3:a:busybox:busybox:1.36.1:*:*:*:*:*:*:*" {
+		t.Errorf("product %q, want the recipe's CPE", u.Product.ID)
+	}
+	if sb.UserVEXOf("CVE-1", "inventory/openssl") != nil {
+		t.Error("CVE-1 linked to a binary package")
+	}
+}

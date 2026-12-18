@@ -109,8 +109,8 @@ export interface CveVex {
   notes: string;
   /** The product or subcomponent ID the statement named. */
   product: string;
-  /** How the statement was linked to the component. One of id, purl, cpe or name. */
-  link: "id" | "purl" | "cpe" | "name";
+  /** How the statement was linked to the component. "recipe" is a Yocto .vex.json's PN and PV. */
+  link: "id" | "purl" | "cpe" | "name" | "recipe";
   /** --override let Trowl's kernel check replace this statement's status. */
   overridden?: boolean;
 }
@@ -161,6 +161,8 @@ export interface CveRow {
   summary: string;
   published: string;
   kernel: boolean;
+  /** NVD rejected the CVE. The status stays the SBOM's or the VEX file's. Absent in older reports. */
+  rejected?: boolean;
   carriers: CveCarrier[];
   kev: { added: string; name: string; ransomware: boolean; due: string } | null;
   epss: { score: number; percentile: number } | null;

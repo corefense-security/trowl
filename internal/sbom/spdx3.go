@@ -93,6 +93,7 @@ type Sbom struct {
 	unstated     map[pair]bool   // version matches on CVEs the SBOM lists without a status
 	codeAbsent   map[pair]bool   // CycloneDX not_affected pairs justified as code_not_present
 	fixes        map[pair]Fix    // upstream fix, from the CVE record
+	rejected     map[string]bool // CVEs NVD has rejected
 	assessed     map[pair]*Assessment
 	user         map[pair]*UserVEX // statements from the --vex file
 	Override     bool              // Trowl's kernel verdicts replace --vex statements they contradict

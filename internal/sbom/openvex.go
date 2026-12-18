@@ -11,7 +11,7 @@ import (
 type UserVEX struct {
 	Stmt    *openvex.Statement
 	Product openvex.Product // the product or subcomponent that named the component, as written
-	Link    string          // how it was linked: id, purl, cpe or name
+	Link    string          // how it was linked: id, purl, cpe, name, or recipe (a Yocto .vex.json's PN and PV)
 }
 
 // UserVEXOf returns the --vex statement for the pair, or nil.

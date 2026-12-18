@@ -2,8 +2,12 @@ package nvd
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ulikunitz/xz"
 )
 
 func TestCompare(t *testing.T) {
@@ -384,5 +388,26 @@ func TestADateIsNotAFix(t *testing.T) {
 	}
 	if found, fix := cpeHit(&rec, Target{Vendor: "gnu", Product: "gcc", Version: "13.2.0"}); !found || fix != "" {
 		t.Errorf("found %v, fix %q", found, fix)
+	}
+}
+
+// Only the rejected CVEs something lists are kept, and a rejected record never matches.
+func TestRejectedOnlyListed(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "CVE-2025.json.xz")
+	out, err := os.Create(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _ := xz.NewWriter(out)
+	w.Write([]byte(`{"cve_items":[{"id":"CVE-2025-1","vulnStatus":"Rejected"},{"id":"CVE-2025-2","vulnStatus":"Rejected"}]}`))
+	w.Close()
+	out.Close()
+	target := Target{Comp: "busybox", Vendor: "busybox", Product: "busybox", Version: "1.37.0"}
+	res := match([]string{f}, []Target{target}, map[Match]string{{Comp: "busybox", CVE: "CVE-2025-1"}: ""})
+	if !res.Rejected["CVE-2025-1"] || res.Rejected["CVE-2025-2"] {
+		t.Errorf("rejected %v, want only the listed CVE-2025-1", res.Rejected)
+	}
+	if len(res.Matches) != 0 || len(res.InFeed) != 0 {
+		t.Errorf("matches %v, in feed %v: a rejected record must match nothing", res.Matches, res.InFeed)
 	}
 }

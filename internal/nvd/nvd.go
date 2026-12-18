@@ -95,8 +95,11 @@ type Result struct {
 	// product name alone, so they may be another vendor's product of the same name.
 	Vendored map[Match]bool
 	// InFeed holds the matched and listed CVEs that have a record, each true when the kernel CNA
-	// publishes it. Rejected CVEs are skipped when reading the feed, so they aren't here.
+	// publishes it. Rejected CVEs aren't here.
 	InFeed map[string]bool
+	// Rejected holds the listed CVEs that NVD has rejected. Only listed ones can appear: a
+	// rejected record has no affected versions, so the version match never finds one.
+	Rejected map[string]bool
 	// ProgramFiles holds the source files the kernel CNA names for each matched or listed CVE.
 	ProgramFiles map[string][]string
 	Meta         map[string]any // for the report's sources
@@ -363,7 +366,7 @@ func match(files []string, targets []Target, listed map[Match]string) *Result {
 		compsOf[m.CVE] = append(compsOf[m.CVE], m.Comp)
 	}
 	res := &Result{Info: map[string]*Info{}, Known: map[string]bool{}, Fixes: map[Match]Fix{}, InFeed: map[string]bool{},
-		Vendored: map[Match]bool{}, ProgramFiles: map[string][]string{}}
+		Rejected: map[string]bool{}, Vendored: map[Match]bool{}, ProgramFiles: map[string][]string{}}
 	var mu sync.Mutex
 	seen := map[Match]bool{}
 	var wg sync.WaitGroup
@@ -375,6 +378,14 @@ func match(files []string, targets []Target, listed map[Match]string) *Result {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			err := eachRecord(f, func(rec *record) {
+				if rec.VulnStatus == "Rejected" {
+					if len(compsOf[rec.ID]) > 0 {
+						mu.Lock()
+						res.Rejected[rec.ID] = true
+						mu.Unlock()
+					}
+					return
+				}
 				hits, products := affects(rec, byProduct)
 				mu.Lock()
 				defer mu.Unlock()
@@ -485,9 +496,6 @@ func eachRecord(path string, fn func(*record)) error {
 		var rec record
 		if err := dec.Decode(&rec); err != nil {
 			return err
-		}
-		if rec.VulnStatus == "Rejected" {
-			continue
 		}
 		fn(&rec)
 	}
