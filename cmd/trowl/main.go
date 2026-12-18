@@ -69,8 +69,8 @@ func commands() []*command {
 				{names: []string{"--sbom"}, value: true, help: "SBOM for the image: SPDX 3.0 JSON-LD, SPDX 2.2 " +
 					"(Yocto's IMAGE.spdx.tar.zst, or a directory of its documents) or CycloneDX JSON. Without an image, " +
 					"Trowl analyses the SBOM alone: its graph and its CVEs, with no checks against image files"},
-				{names: []string{"--vex"}, value: true, help: "OpenVEX file whose statements override the SBOM and Trowl's own verdicts, " +
-					"or a CycloneDX VEX for the --sbom when it is a separate file (meta-cyclonedx)"},
+				{names: []string{"--vex"}, value: true, help: "OpenVEX file or Yocto .vex.json (vex.bbclass) whose statements override the SBOM and Trowl's own " +
+					"verdicts, or a CycloneDX VEX for the --sbom when it is a separate file (meta-cyclonedx)"},
 				{names: []string{"--override"}, help: "with --vex, let Trowl's kernel check replace the file's status where they " +
 					"disagree about kernel code being built. Userland CVEs keep the file's status"},
 				{names: []string{"-o", "--output"}, value: true, def: "trowl-report", help: "output directory"},

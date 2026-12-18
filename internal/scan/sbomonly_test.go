@@ -9,6 +9,7 @@ import (
 	"github.com/corefense-security/trowl/internal/checks/kconfig"
 	"github.com/corefense-security/trowl/internal/pyjson"
 	"github.com/corefense-security/trowl/internal/vex"
+	"github.com/ulikunitz/xz"
 )
 
 // yoctoSBOM is a small create-spdx-2.2 set: the busybox recipe and its two packages.
@@ -211,5 +212,124 @@ func TestNoImageReadsNoHostFiles(t *testing.T) {
 	}
 	if m := vex.ReadModules("", kconfig.ModulesVersion("/")); m != nil {
 		t.Errorf("ReadModules read %s", m.Dir)
+	}
+}
+
+const yoctoVEX = "../../tests/sbom/testdata/yocto-vex/core-image-minimal.rootfs.vex.json"
+
+// A Yocto .vex.json decides over the SBOM's own statuses: the SBOM marks both busybox CVEs fixed.
+// Statements for a CVE the SBOM doesn't list, or a recipe it doesn't have, change nothing.
+func TestRunSBOMYoctoVEX(t *testing.T) {
+	res, err := RunSBOM(Options{SBOM: yoctoSBOM, VEX: yoctoVEX})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := cveRows(t, res.Report)
+	for cve, want := range map[string]string{"CVE-2022-48174": "affected", "CVE-2023-42363": "not_affected"} {
+		got, ok := rows[cve]
+		if !ok {
+			t.Errorf("%s: no row", cve)
+			continue
+		}
+		if got[0] != want {
+			t.Errorf("%s: status %v, want the VEX file's %s", cve, got[0], want)
+		}
+		c := got[1].(*pyjson.Obj)
+		if src := c.G("source"); src != "vex" {
+			t.Errorf("%s: source %v, want vex", cve, src)
+		}
+		if v, _ := c.G("vex").(*pyjson.Obj); v == nil || v.G("link") != "recipe" {
+			t.Errorf("%s: vex %v, want one linked by recipe PN and PV", cve, c.G("vex"))
+		}
+	}
+	if _, ok := rows["CVE-2099-0001"]; ok {
+		t.Error("CVE-2099-0001: a VEX statement added a CVE")
+	}
+	vex := res.Report.G("cves").(*pyjson.Obj).G("sources").(*pyjson.Obj).G("vex").(*pyjson.Obj)
+	for k, want := range map[string]int{"statements": 4, "applied": 2, "no_cve": 1, "no_product": 1} {
+		if vex.G(k) != want {
+			t.Errorf("sources.vex.%s = %v, want %d", k, vex.G(k), want)
+		}
+	}
+}
+
+// Each wrong pairing gets an error that names the problem: a file in no format Trowl reads, a
+// CycloneDX VEX with an SPDX SBOM, and a Yocto VEX with an SBOM that has no Yocto recipes.
+func TestVEXFormatErrors(t *testing.T) {
+	other := filepath.Join(t.TempDir(), "other.json")
+	if err := os.WriteFile(other, []byte(`{"spdxVersion":"SPDX-2.2"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const cdx = "../../tests/sbom/testdata/cyclonedx-split/"
+	for _, c := range []struct{ sbom, vex, want string }{
+		{yoctoSBOM, other, "not a VEX format Trowl reads"},
+		{yoctoSBOM, cdx + "vex.json", "needs a CycloneDX SBOM"},
+		{cdx + "bom.json", yoctoVEX, "needs the Yocto SBOM of the same build"},
+	} {
+		_, err := RunSBOM(Options{SBOM: c.sbom, VEX: c.vex})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s with %s: error %v, want one with %q", c.vex, c.sbom, err, c.want)
+		}
+	}
+}
+
+// writeFeed writes an NVD year file to cache/nvd with the given records.
+func writeFeed(t *testing.T, cache, year, records string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(cache, "nvd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(cache, "nvd", year+".json.xz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w, err := xz.NewWriter(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`{"cve_items":[` + records + `]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A CVE NVD has rejected is flagged, and keeps the status the VEX file gives it, in the report
+// and in openvex.json.
+func TestRejectedKeepsStatus(t *testing.T) {
+	cache := t.TempDir()
+	writeFeed(t, cache, "CVE-2022", `{"id":"CVE-2022-48174","vulnStatus":"Rejected"}`)
+	writeFeed(t, cache, "CVE-2023", `{"id":"CVE-2023-42363","vulnStatus":"Analyzed"}`)
+	res, err := RunSBOM(Options{SBOM: yoctoSBOM, VEX: yoctoVEX, CacheDir: cache, Links: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cves := res.Report.G("cves").(*pyjson.Obj)
+	for _, x := range cves.G("rows").([]any) {
+		row := x.(*pyjson.Obj)
+		want := row.G("id") == "CVE-2022-48174"
+		if row.G("rejected") != want {
+			t.Errorf("%s: rejected %v, want %v", row.G("id"), row.G("rejected"), want)
+		}
+		if want && row.G("status") != "affected" {
+			t.Errorf("%s: status %v, want the VEX file's affected", row.G("id"), row.G("status"))
+		}
+	}
+	if n := cves.G("summary").(*pyjson.Obj).G("status").(*pyjson.Counter).Get("affected"); n != 1 {
+		t.Errorf("affected count %d, want 1: a rejected CVE still counts under its status", n)
+	}
+	found := false
+	for _, s := range res.OpenVEX.Statements {
+		if s.Vulnerability.Name == "CVE-2022-48174" {
+			found = true
+			if s.Status != "affected" {
+				t.Errorf("openvex.json: CVE-2022-48174 %s, want the VEX file's affected", s.Status)
+			}
+		}
+	}
+	if !found {
+		t.Error("openvex.json: CVE-2022-48174 left out")
 	}
 }

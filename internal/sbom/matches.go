@@ -154,6 +154,13 @@ type Fix struct {
 // SetFix records the upstream fix, taken from the CVE record even for CVEs the SBOM lists.
 func (s *Sbom) SetFix(comp, cve string, fix Fix) { s.fixes[pair{cve, comp}] = fix }
 
+// SetRejected records the CVEs NVD has rejected. Rejection is a flag, not a status: only
+// --override may change a VEX status, so the SBOM's or --vex file's status stands.
+func (s *Sbom) SetRejected(cves map[string]bool) { s.rejected = cves }
+
+// Rejected reports whether NVD has rejected the CVE.
+func (s *Sbom) Rejected(cve string) bool { return s.rejected[cve] }
+
 // FixOf is the upstream fix, zero if unknown.
 func (s *Sbom) FixOf(cve, comp string) Fix { return s.fixes[pair{cve, comp}] }
 

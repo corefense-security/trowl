@@ -287,6 +287,7 @@ func BuildCVEs(sb *Sbom, status *Status) []*pyjson.Obj {
 			"summary", summary, // the SBOM's own CVE description
 			"published", published,
 			"kernel", kernel,
+			"rejected", sb.Rejected(cve), // a flag only: the status stays as the SBOM or VEX file set it
 			"carriers", list, "kev", nil, "epss", nil, "links", nil)})
 	}
 	sort.SliceStable(rows, func(i, j int) bool {

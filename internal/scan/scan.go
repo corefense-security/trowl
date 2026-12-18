@@ -2,6 +2,7 @@
 package scan
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
@@ -245,9 +246,9 @@ func RunSBOM(opt Options) (*Result, error) {
 	}, opt), nil
 }
 
-// readVEX reads an OpenVEX file now, so a broken one stops the scan before the slow part. It is
-// applied once the CVEs are known. A CycloneDX VEX belongs to its SBOM and is returned as
-// cdxVEX, to be read with it.
+// readVEX reads an OpenVEX file or a Yocto .vex.json up front, so a broken file fails before the
+// slow part of the scan. It is applied once the CVEs are known. A CycloneDX VEX is returned as
+// cdxVEX instead, because it can only be read together with its SBOM.
 func readVEX(opt Options) (userVEX *openvex.Doc, cdxVEX string, err error) {
 	if opt.VEX == "" {
 		return nil, "", nil
@@ -256,19 +257,34 @@ func readVEX(opt Options) (userVEX *openvex.Doc, cdxVEX string, err error) {
 	if err != nil {
 		return nil, "", err
 	}
+	read, kind := openvex.Read, "OpenVEX"
 	switch {
 	case openvex.Is(raw):
-		st := status.Start("reading VEX")
-		if userVEX, err = openvex.Read(opt.VEX); err != nil {
-			st.Fail("")
-			return nil, "", err
-		}
-		st.Ok(fmt.Sprintf("OpenVEX, %d statements", len(userVEX.Statements)))
-		return userVEX, "", nil
+	case openvex.IsYocto(raw):
+		read, kind = openvex.ReadYocto, "Yocto VEX"
+	case !isCycloneDXVEX(raw):
+		return nil, "", fmt.Errorf("%s: not a VEX format Trowl reads (OpenVEX, CycloneDX VEX or Yocto's .vex.json)", py.CleanPath(opt.VEX))
 	case opt.SBOM == "":
-		return nil, "", fmt.Errorf("%s: not an OpenVEX document, and a CycloneDX VEX needs --sbom", py.CleanPath(opt.VEX))
+		return nil, "", fmt.Errorf("%s: a CycloneDX VEX needs its CycloneDX SBOM in --sbom", py.CleanPath(opt.VEX))
+	default:
+		return nil, opt.VEX, nil
 	}
-	return nil, opt.VEX, nil
+	st := status.Start("reading VEX")
+	if userVEX, err = read(opt.VEX); err != nil {
+		st.Fail("")
+		return nil, "", err
+	}
+	st.Ok(fmt.Sprintf("%s, %d statements", kind, len(userVEX.Statements)))
+	return userVEX, "", nil
+}
+
+// isCycloneDXVEX reports whether raw looks like CycloneDX: a bomFormat or a vulnerabilities list.
+func isCycloneDXVEX(raw []byte) bool {
+	var d struct {
+		BomFormat       string            `json:"bomFormat"`
+		Vulnerabilities []json.RawMessage `json:"vulnerabilities"`
+	}
+	return json.Unmarshal(raw, &d) == nil && (d.BomFormat == "CycloneDX" || d.Vulnerabilities != nil)
 }
 
 // loadSBOM reads the SBOM, and the CycloneDX VEX kept apart from it when cdxVEX names one.
@@ -969,9 +985,17 @@ func cveSection(sb *sbom.Sbom, presence *sbom.Status, rootfs string, opt Options
 	var vexIn any
 	if userVEX != nil {
 		st := status.Start("applying VEX")
-		n := sb.ApplyOpenVEX(userVEX)
+		var n sbom.VEXCounts
+		if userVEX.Yocto != nil {
+			n = sb.ApplyYoctoVEX(userVEX)
+		} else {
+			n = sb.ApplyOpenVEX(userVEX)
+		}
 		if n.NoProduct == n.Statements {
 			st.Fail("")
+			if userVEX.Yocto != nil {
+				return nil, nil, fmt.Errorf("%s: none of its recipes (PN and PV) is in the SBOM; it needs the Yocto SBOM of the same build", py.CleanPath(opt.VEX))
+			}
 			return nil, nil, fmt.Errorf("%s: none of its %d statements name a component in this image", py.CleanPath(opt.VEX), n.Statements)
 		}
 		detail := fmt.Sprintf("%d of %d statements applied", n.Applied, n.Statements)
@@ -1307,6 +1331,7 @@ func versionMatch(sb *sbom.Sbom, opt Options) (meta any, known, inFeed map[strin
 	for m, fix := range res.Fixes {
 		sb.SetFix(m.Comp, m.CVE, sbom.Fix(fix))
 	}
+	sb.SetRejected(res.Rejected)
 	st.Ok(fmt.Sprintf("%d match(es) for %d component CPE(s)", len(res.Matches), len(cpes)))
 	m := pyjson.New()
 	for _, k := range []string{"source", "updated", "years"} {

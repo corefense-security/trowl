@@ -34,6 +34,10 @@ type Doc struct {
 	Version    int          `json:"version"`
 	Tooling    string       `json:"tooling,omitempty"`
 	Statements []*Statement `json:"statements"`
+
+	// Set only for a Yocto .vex.json: its statements grouped by recipe, since they name no
+	// product. Not serialised.
+	Yocto []*YoctoRecipe `json:"-"`
 }
 
 type Statement struct {
