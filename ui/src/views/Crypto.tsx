@@ -254,9 +254,7 @@ function KeyStrength({ inv, keys }: { inv: CryptoInventory; keys: CryptoKey[] })
     !!s.expiring_certs && `${s.expiring_certs.toLocaleString()} expiring within ${s.expiry_warn_days ?? 90} days`,
   ].filter(Boolean);
   return (
-    <Card title="Strength" className="span-6" hint={
-      <span title="NIST SP 800-131A, SP 800-57, FIPS 186-5, FIPS 203, 204 and 205, SP 800-208, and NSA's CNSA 1.0 and 2.0">
-        {s.keys.toLocaleString()} key{s.keys === 1 ? "" : "s"} graded against NIST and CNSA</span>}>
+    <Card title="Strength" className="span-6" hint={`${s.keys.toLocaleString()} key${s.keys === 1 ? "" : "s"} graded against NIST and CNSA`}>
       <div className="ig">
         <div className="ig-strip" role="img" aria-label={GRADES.map((g) => `${s[g]} ${GRADE[g].label.toLowerCase()}`).join(", ")}>
           {GRADES.map((g) => s[g] > 0 && <i key={g} style={{ flex: s[g], background: GRADE[g].color, minWidth: 4 }} title={`${s[g]} ${GRADE[g].label.toLowerCase()}`} />)}
