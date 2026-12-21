@@ -5,10 +5,10 @@ import { KEY_CHECKS, keyOf, secretsOf, type Secret } from "../secrets";
 import { Card, Donut, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
 
 export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
-  broken: { label: "Broken", color: "var(--critical)", hint: "Under today's minimums: RSA, DH or Elgamal under 2048 bits, DSA, curves under 224 bits, or MD5/SHA-1 signatures" },
-  flagged: { label: "Flagged", color: "var(--warning)", hint: "Works today, but not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02" },
+  broken: { label: "Broken", color: "var(--critical)", hint: "Under NIST minimums: RSA, DH or Elgamal under 2048 bits, curves under 224 bits, DSA, or MD2, MD5 or SHA-1 signatures" },
+  flagged: { label: "Flagged", color: "var(--warning)", hint: "Not in CNSA 1.0 or 2.0, or not in a final NIST standard" },
   unknown: { label: "Unknown", color: "var(--neutral)", hint: "Algorithm or size can't be read, such as an encrypted PKCS#8 key" },
-  ok: { label: "OK", color: "var(--good)", hint: "On the CNSA list: RSA or DH 3072+, P-384, P-521, or post-quantum: ML-KEM, ML-DSA (also composite), SLH-DSA, LMS, XMSS" },
+  ok: { label: "OK", color: "var(--good)", hint: "Meets the policy: RSA or DH 3072+, P-384, P-521, ML-KEM, ML-DSA (also composite), SLH-DSA, LMS, XMSS" },
 };
 const GRADES: CryptoGrade[] = ["broken", "flagged", "unknown", "ok"];
 
@@ -127,7 +127,7 @@ function Flags({ k }: { k: CryptoKey }) {
   if (k.kind === "certificate" && c?.is_ca) tags.push(["CA", "A certificate authority"]);
   if (k.kind === "certificate" && c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
-  if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not a NIST standard yet"]
+  if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not in a final NIST standard"]
     : ["Quantum-safe", "Not broken by a large quantum computer"]);
   if (k.test_material && !k.known_test_key) tags.push(["Test", TEST_NOTE]);
   if (k.trust_store) tags.push(["Trust store", "In a CA bundle, counted under its trust store finding"]);
@@ -460,7 +460,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
           <span>Algorithm</span><span>{k.alg}<Spec k={k} /></span>
           <span>Size</span><span>{size(k)}{k.curve && k.bits ? ` · ${k.bits} bits` : ""}</span>
           <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer"
-            : quantumSafe(k) ? (k.grade === "flagged" ? "Built to resist one, but not a NIST standard yet" : "Quantum-safe")
+            : quantumSafe(k) ? (k.grade === "flagged" ? "Built to resist one, but not in a final NIST standard" : "Quantum-safe")
             : <span className="muted">–</span>}</span>
           {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
           <KeyHash k={k} />

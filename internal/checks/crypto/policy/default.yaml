@@ -16,54 +16,54 @@ keys:
     alg: [RSA]
     max_bits: 2047
     grade: broken
-    why: RSA keys under 2048 bits are within reach of factoring
+    why: Under 112-bit security. Allowed only to verify existing signatures.
     ref: NIST SP 800-131A
     url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: dsa
     alg: [DSA]
     grade: broken
-    why: DSA was withdrawn from FIPS 186-5 and OpenSSH no longer accepts it
+    why: Not approved for signing. Allowed only to verify existing signatures.
     ref: FIPS 186-5
     url: https://csrc.nist.gov/pubs/fips/186-5/final
   - id: ec-under-224
     alg: [EC]
     max_bits: 223
     grade: broken
-    why: Elliptic curves under 224 bits give less than 112 bits of security
+    why: Under 112-bit security. Allowed only to verify existing signatures.
     ref: NIST SP 800-131A
     url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: dh-under-2048
     alg: [DH]
     max_bits: 2047
     grade: broken
-    why: Diffie-Hellman groups under 2048 bits are within reach of precomputation (Logjam)
+    why: Under 112-bit security. Disallowed for key agreement.
     ref: NIST SP 800-131A
     url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: elgamal-under-2048
     alg: [Elgamal]
     max_bits: 2047
     grade: broken
-    why: Elgamal keys under 2048 bits are within reach of discrete-log attacks
-    ref: NIST SP 800-131A
-    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
+    why: Under 112-bit security, the NIST minimum. Elgamal isn't a NIST-approved algorithm.
+    ref: NIST SP 800-57 Part 1
+    url: https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final
 
   - id: nsa-2026-12
     alg: [RSA, DH]
     max_bits: 3071
     grade: flagged
-    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    why: Under the 3072-bit minimum of CNSA 1.0. Not in CNSA 2.0.
     note: legacy only
     ref: NSA advisory 2026-12-02
   - id: nsa-2026-12
     alg: [EC]
     curve: [P-256, secp256k1, brainpoolP256r1, brainpoolP256t1]
     grade: flagged
-    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    why: CNSA 1.0 allows only P-384. Not in CNSA 2.0.
     ref: NSA advisory 2026-12-02
   - id: nsa-2026-12
     alg: [Ed25519]
     grade: flagged
-    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    why: Not in CNSA 1.0 or 2.0.
     ref: NSA advisory 2026-12-02
 
   - id: cnsa-rsa
@@ -106,7 +106,7 @@ keys:
   - id: pre-standard
     alg: ["Falcon-*", "MAYO-*", CROSS, UOV, SNOVA, FAEST, SDitH, SQIsign, MQOM, QR-UOV, "P-384+ML-KEM-1024"]
     grade: flagged
-    why: built to resist quantum computers, but not a NIST standard yet, and its encoding may still change
+    why: Not in a final NIST standard. Its encoding may still change.
     ref: oqs-provider
     url: https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md
 
@@ -115,7 +115,7 @@ keys:
   - id: nsa-2026-12
     alg: ["*"]
     grade: flagged
-    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    why: Not in CNSA 1.0 or 2.0.
     ref: NSA advisory 2026-12-02
 
 # A certificate past its notAfter date is expired. One within warn_days of it is expiring.
@@ -124,14 +124,20 @@ expiry:
 
 signatures:
   - id: md5-signature
-    digest: [md2, md5]
+    digest: [md2]
     grade: broken
-    why: MD5 signatures can be forged with chosen-prefix collisions
+    why: MD2 is retired as insecure.
+    ref: RFC 6149
+    url: https://www.rfc-editor.org/rfc/rfc6149
+  - id: md5-signature
+    digest: [md5]
+    grade: broken
+    why: Not collision resistant. Not acceptable for signatures.
     ref: RFC 6151
     url: https://www.rfc-editor.org/rfc/rfc6151
   - id: sha1-signature
     digest: [sha1]
     grade: broken
-    why: SHA-1 signatures can be forged with chosen-prefix collisions
+    why: Disallowed for new signatures. Allowed only to verify existing ones.
     ref: NIST SP 800-131A
     url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final

@@ -262,7 +262,7 @@ func TestGrades(t *testing.T) {
 			t.Errorf("%s %d %s = %s/%s, want %s/%s", tc.alg, tc.bits, tc.curve, g.Level, g.Rule, tc.level, tc.rule)
 		}
 	}
-	if g := GradeKey("RSA", 2048, ""); g.Note != "legacy only" || g.Why != "not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02" {
+	if g := GradeKey("RSA", 2048, ""); g.Note != "legacy only" || g.Why != "Under the 3072-bit minimum of CNSA 1.0. Not in CNSA 2.0." {
 		t.Errorf("RSA-2048 wording: %+v", g)
 	}
 	for _, d := range []string{"md5", "sha1"} {

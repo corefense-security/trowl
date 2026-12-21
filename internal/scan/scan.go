@@ -613,7 +613,7 @@ func cryptoFacts(inv *pyjson.Obj) *pyjson.Obj {
 		"Keys and certificates", cryptocheck.Headline(inv),
 		"Weak keys present in image", weak[:min(10, len(weak))],
 		"Keys only in test directories", summary.G("test_material"),
-		"Note", "Flagged means not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02, not that the key is weak today.",
+		"Note", "Flagged means not in CNSA 1.0 or 2.0, or not in a final NIST standard. It doesn't mean the key is weak.",
 	)
 }
 
