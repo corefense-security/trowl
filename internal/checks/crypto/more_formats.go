@@ -170,6 +170,65 @@ func jwkKeys(data []byte) []keyInfo {
 	return out
 }
 
+// Members can come before "kty": sorted keys put an RSA key's d, dp, dq and e first.
+const jwkMaxPrefix = 16 << 10
+
+// jwkObjects finds JSON Web Keys in a binary: the object around each "kty" member, read as
+// JSON. Base64url never holds a brace, the nearest "{" before "kty" opens the key. Each key
+// has to fit its algorithm, as a DER one would.
+func jwkObjects(data []byte, taken [][2]int) []EmbeddedKey {
+	var out []EmbeddedKey
+	for pos := 0; pos < len(data); {
+		i := bytes.Index(data[pos:], []byte(`"kty"`))
+		if i < 0 {
+			break
+		}
+		i += pos
+		pos = i + 5
+		from := max(0, i-jwkMaxPrefix)
+		start := bytes.LastIndexByte(data[from:i], '{')
+		if start < 0 {
+			continue
+		}
+		start += from
+		if inRanges(taken, start) {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(data[start:min(len(data), start+pemMaxBlock)]))
+		var obj json.RawMessage
+		if dec.Decode(&obj) != nil {
+			continue
+		}
+		end := start + int(dec.InputOffset())
+		keys := jwkKeys(obj)
+		if len(keys) != 1 || !jwkOK(keys[0]) {
+			continue
+		}
+		out = append(out, EmbeddedKey{Offset: int64(start), End: int64(end), Format: "JWK", Raw: data[start:end], key: keys[0]})
+		pos = end
+	}
+	return out
+}
+
+// jwkOK holds a JWK's public key to the checks a DER SPKI gets.
+func jwkOK(k keyInfo) bool {
+	if k.spki != nil {
+		_, ok := checkSPKI(k.kind, k.spki)
+		return ok
+	}
+	size := map[string]int{"Ed448": 57, "X448": 56}[k.alg]
+	return size > 0 && len(k.raw) == size && looksRandom(k.raw)
+}
+
+func inRanges(ranges [][2]int, i int) bool {
+	for _, r := range ranges {
+		if i >= r[0] && i < r[1] {
+			return true
+		}
+	}
+	return false
+}
+
 // ssh2PublicKeys reads RFC 4716 blocks: "---- BEGIN SSH2 PUBLIC KEY ----", headers, base64.
 func ssh2PublicKeys(data []byte) []keyInfo {
 	const begin, end = "---- BEGIN SSH2 PUBLIC KEY ----", "---- END SSH2 PUBLIC KEY ----"

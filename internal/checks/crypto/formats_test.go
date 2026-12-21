@@ -320,7 +320,7 @@ func pfxBuild(t *testing.T, plainKey, shroudedKey, cert []byte, pw []byte) []byt
 		ID   asn1.ObjectIdentifier
 		Cert []byte `asn1:"explicit,tag:0"`
 	}{oidX509Cert, cert})
-	// A RawValue given FullBytes is written as is, so the bag's [0] wrapper is spelled out.
+	// A RawValue given FullBytes is written as is, the bag's [0] wrapper is spelled out.
 	wrap := func(b []byte) asn1.RawValue {
 		return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: b}
 	}

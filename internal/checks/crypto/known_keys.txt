@@ -1,5 +1,5 @@
 # Private keys that ship inside common libraries and tools for their own tests and benchmarks.
-# They are published in the projects' source code, so finding one in an image exposes nothing.
+# They are published in the projects' source code, finding one in an image exposes nothing.
 # Each line is an inventory id (the SPKI SHA-256, or sha256: of the key when it has no SPKI),
 # then where the key comes from. Found in Ubuntu 22.04 and Yocto Wrynose builds of OpenSSL
 # 3.0 and 3.5, GnuTLS 3.7 and 3.8, and BIND 9.11.

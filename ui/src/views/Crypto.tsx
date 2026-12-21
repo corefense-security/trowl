@@ -58,18 +58,20 @@ function Flags({ k }: { k: CryptoKey }) {
   const tags: [string, string][] = [];
   if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
     ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
-  if (k.embedded?.length) tags.push(["In binary", "Compiled into a binary, so anyone with the firmware can extract it"]);
+  if (k.embedded?.length) tags.push(["In binary", k.private_key
+    ? "Compiled into a binary, anyone with the firmware can extract it"
+    : "Compiled into a binary, replacing it takes a new build"]);
   if (k.keystore) tags.push([k.keystore, "Read out of a keystore file"]);
   if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
   if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
-  if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, so it exposes nothing`]);
+  if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, it exposes nothing`]);
   if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
   if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
   if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not a NIST standard yet"]
     : ["Quantum-safe", "Not broken by a large quantum computer"]);
   if (k.test_material && !k.known_test_key) tags.push(["Test", TEST_NOTE]);
-  if (k.trust_store) tags.push(["Trust store", "In a CA bundle, so counted under its trust store finding"]);
+  if (k.trust_store) tags.push(["Trust store", "In a CA bundle, counted under its trust store finding"]);
   if (!tags.length) return null;
   return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
 }
@@ -234,11 +236,11 @@ function Spec({ k }: { k: CryptoKey }) {
  *  post-quantum private keys) the SHA-256 of its encoding, which is what its inventory id holds. */
 function KeyHash({ k }: { k: CryptoKey }) {
   if (k.spki_sha256) return <><span>SPKI SHA-256</span><code className="vs">{k.spki_sha256}</code></>;
-  if (k.id.startsWith("sha256:")) return <><span>Key SHA-256</span><code className="vs" title="No SPKI, so this hashes the key's own encoding">{k.id.slice(7)}</code></>;
+  if (k.id.startsWith("sha256:")) return <><span>Key SHA-256</span><code className="vs" title="No SPKI, this hashes the key's own encoding">{k.id.slice(7)}</code></>;
   return null;
 }
 
-/** Every path a key was seen at. A module signer can have thousands, so those are paged out in steps. */
+/** Every path a key was seen at. A module signer can have thousands, those are paged out in steps. */
 function PathList({ k }: { k: CryptoKey }) {
   const [n, setN] = useState(50);
   const modules = k.kind === "module-signer";
@@ -322,7 +324,7 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
             <span>Signer</span><span>{k.signer}</span>
             <span>Digest</span><span>{k.digest}</span>
             {!k.paths.length && <><span>Modules</span><span className="num">{k.modules?.toLocaleString()}</span></>}
-            {k.approximate && <><span>Note</span><span>The signature holds no key, so the curve is estimated from its size.</span></>}
+            {k.approximate && <><span>Note</span><span>The signature holds no key, the curve is estimated from its size.</span></>}
           </div>
         </>)}
 
@@ -369,7 +371,7 @@ type Item =
 export default function Crypto({ r, params }: { r: Report; params: URLSearchParams }) {
   const inv = r.crypto_inventory;
   const secrets = useMemo(() => r.findings.filter((f) => f.check.startsWith("secrets.")), [r]);
-  // Weak certificate signatures by certificate hash, so the sheet can show the finding's verdict.
+  // Weak certificate signatures by certificate hash, the sheet can show the finding's verdict.
   const weakSigs = useMemo(() => new Map(r.findings.filter((f) => f.check === "crypto.weak-cert-signature")
     .map((f) => [(f.evidence as { cert_sha256?: string }).cert_sha256 ?? "", f])), [r]);
   const keys = useMemo(() => inv?.keys ?? [], [inv]);
@@ -390,14 +392,14 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const counted = useMemo(() => standalone.filter((k) => !k.known_test_key), [standalone]);
   const [qsafe, setQsafe] = useState(false);
 
-  // Trust store members fold under their bundle, so a CA bundle reads as one row until opened.
+  // Trust store members fold under their bundle, a CA bundle reads as one row until opened.
   const items = useMemo(() => {
     const match = (k: CryptoKey) => (grade === "all" || k.grade === grade) && (kind === "all" || k.kind === kind) &&
       (tests || !k.test_material) && (!qsafe || quantumSafe(k)) &&
       (!needle || k.label.toLowerCase().includes(needle) || k.alg.toLowerCase().includes(needle) ||
         k.paths.some((p) => p.toLowerCase().includes(needle)) || !!k.certificate?.subject.toLowerCase().includes(needle) ||
         !!k.signer?.toLowerCase().includes(needle));
-    // A secret's grade is its key's, when it carries one, so a grade filter keeps those.
+    // A secret's grade is its key's, when it carries one, a grade filter keeps those.
     const matchSecret = (f: Finding) => !qsafe && (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
       (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
       (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
@@ -446,7 +448,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
       {inv && <ByAlgorithm keys={counted} inStores={inv.summary.trust_store} />}
 
       <div className="span-12">
-        {!inv && <div className="card empty">This report predates the crypto inventory, so keys aren't graded. Rescan to see them.</div>}
+        {!inv && <div className="card empty">This report predates the crypto inventory, keys aren't graded. Rescan to see them.</div>}
         <div className="toolbar">
           <SearchBox value={q} onChange={setQ} placeholder="Path, algorithm, subject or signer" />
           <Dropdown label="Grade" value={grade} options={gradeOpts} onChange={setGrade} />

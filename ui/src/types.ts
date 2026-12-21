@@ -252,7 +252,7 @@ export interface CryptoKey {
   keystore?: string | null;
   /** Every path is under a test, tests or testdata directory. */
   test_material: boolean;
-  /** Also in a CA bundle, so counted under its trust store finding. */
+  /** Also in a CA bundle, counted under its trust store finding. */
   trust_store: boolean;
   certificate: {
     subject: string; issuer: string; sig_alg: string; sig_hash: string | null;

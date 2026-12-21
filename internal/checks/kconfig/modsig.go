@@ -2,10 +2,10 @@ package kconfig
 
 // Who signed each kernel module, and with what.
 //
-// sign-file appends a CMS (PKCS#7) SignedData with no certificates in it, so the signer is only
+// sign-file appends a CMS (PKCS#7) SignedData with no certificates in it, the signer is only
 // named by issuer and serial number, or by subject key id. The key itself isn't there either:
-// its size is worked out from the signature. An RSA signature is as long as the modulus, so
-// that is exact. An ECDSA one only hints at the curve through the size of r and s, so the curve
+// its size is worked out from the signature. An RSA signature is as long as the modulus,
+// that is exact. An ECDSA one only hints at the curve through the size of r and s, the curve
 // is marked approximate.
 
 import (
@@ -60,7 +60,7 @@ func parsePKCS7(der []byte) (moduleSigner, bool) {
 	if _, err := asn1.Unmarshal(der, &ci); err != nil || !ci.ContentType.Equal(oidSignedData) {
 		return moduleSigner{}, false
 	}
-	// encoding/asn1 keeps the [0] wrapper on a RawValue, so the SignedData is one level in.
+	// encoding/asn1 keeps the [0] wrapper on a RawValue, the SignedData is one level in.
 	inner, ok := children(ci.Content.Bytes)
 	if !ok || len(inner) != 1 {
 		return moduleSigner{}, false
@@ -116,7 +116,7 @@ func parsePKCS7(der []byte) (moduleSigner, bool) {
 }
 
 // curveFromSig guesses the curve from the larger of r and s. They can come out a byte or so
-// short, but never long, so each is rounded up to the next curve size.
+// short, but never long, each is rounded up to the next curve size.
 func curveFromSig(sig []byte) (string, int) {
 	var rs struct{ R, S *big.Int }
 	if _, err := asn1.Unmarshal(sig, &rs); err != nil || rs.R == nil || rs.S == nil {
@@ -225,7 +225,7 @@ func aggregateSigners(found []moduleSigner) []any {
 }
 
 // configMismatch compares the signing choices in the kernel config with what the modules
-// actually carry. Modules can be signed by hand after the build, so the two do drift.
+// actually carry. Modules can be signed by hand after the build, the two do drift.
 func configMismatch(config Config, alg, digest string) string {
 	var notes []string
 	if want := config["MODULE_SIG_HASH"]; want != "" && digest != "" && !strings.EqualFold(want, digest) {

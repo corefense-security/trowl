@@ -3,12 +3,12 @@
 //
 // It sits beside the secrets check. Secrets is about exposure: a private key in the image is a
 // problem whatever its size. This package is about strength, and lists every key it finds,
-// good ones included, so the report doubles as a crypto inventory. A private key therefore gets
+// good ones included, the report doubles as a crypto inventory. A private key therefore gets
 // its one finding from secrets, and only an inventory row here.
 //
 // Everything is read from file contents. Nothing is guessed from names or usage. ELF files are
-// only searched for private keys compiled into them (see embedded.go); kernel module signatures
-// are read by the kconfig check.
+// searched for the keys and certificates compiled into them (see embedded.go); kernel module
+// signatures are read by the kconfig check.
 package crypto
 
 import (
@@ -23,7 +23,7 @@ import (
 	"github.com/corefense-security/trowl/internal/pyjson"
 )
 
-// Same limits as secrets, so both checks see the same files.
+// Same limits as secrets, both checks see the same files.
 const maxBytes = 4 * 1024 * 1024
 
 // A file with more certificates than this is a trust store. Its certificates are counted in one
@@ -90,7 +90,7 @@ type key struct {
 }
 
 // copyAt is one copy of a key inside a binary: where it sits, in what form, and the hash of
-// its bytes there, so it can be found and checked in the file.
+// its bytes there, it can be found and checked in the file.
 type copyAt struct {
 	offset, length int64
 	format, sha256 string
@@ -100,7 +100,7 @@ type copyAt struct {
 // bundle is a trust store file. Copies with the same contents count once.
 type bundle struct {
 	paths map[string]bool
-	keys  []string // one id per certificate, so repeats count
+	keys  []string // one id per certificate, repeats count
 }
 
 // sigCert is a certificate whose own signature uses a weak digest.
@@ -138,13 +138,22 @@ func NewCollector() *Collector {
 // Scan reads one file. imagePath is its path in the image, real where it is on disk.
 func (c *Collector) Scan(imagePath, real string) {
 	if IsELFFile(real) {
-		found, _ := ScanELF(real)
-		for _, e := range found {
-			id := c.add(imagePath, e.key)
-			sum := sha256.Sum256(e.Raw)
-			c.keys[id].embedded[imagePath] = append(c.keys[id].embedded[imagePath],
-				copyAt{e.Offset, e.End - e.Offset, e.Format, hex.EncodeToString(sum[:]), e.Where})
+		found, sha, _ := scanELF(real)
+		keys := make([]keyInfo, len(found))
+		for i, e := range found {
+			keys[i] = e.key
 		}
+		c.record(imagePath, keys, sha, func(i int, id string) {
+			e := found[i]
+			copies := c.keys[id].embedded[imagePath]
+			// A keystore's certificate and private key share a row and an offset: one copy.
+			if n := len(copies); n > 0 && copies[n-1].offset == e.Offset {
+				return
+			}
+			sum := sha256.Sum256(e.Raw)
+			c.keys[id].embedded[imagePath] = append(copies,
+				copyAt{e.Offset, e.End - e.Offset, e.Format, hex.EncodeToString(sum[:]), e.Where})
+		})
 		return
 	}
 	fi, err := os.Stat(real)
@@ -155,40 +164,40 @@ func (c *Collector) Scan(imagePath, real string) {
 	if err != nil {
 		return
 	}
-	found := parseFile(imagePath, data)
+	sum := sha256.Sum256(data)
+	c.record(imagePath, parseFile(imagePath, data), hex.EncodeToString(sum[:]), nil)
+}
+
+// record adds what one file held. sha is the file's hash: a file with enough certificates is a
+// trust store, a CA bundle file or a library with its roots compiled in, and copies of it count
+// once. each, if set, is told the row every item went to.
+func (c *Collector) record(imagePath string, found []keyInfo, sha string, each func(i int, id string)) {
 	certs := 0
 	for _, k := range found {
 		if k.kind == KindCert {
 			certs++
 		}
 	}
-	store := ""
+	store, seen := "", false
 	if certs > trustStoreMin {
-		sum := sha256.Sum256(data)
-		store = hex.EncodeToString(sum[:])
+		store = sha
 		b := c.bundles[store]
 		if b == nil {
 			b = &bundle{paths: map[string]bool{}}
 			c.bundles[store] = b
 		}
-		if len(b.paths) > 0 {
-			// Seen this content before; just note the extra path.
-			b.paths[imagePath] = true
-			for _, k := range found {
-				if k.kind == KindCert {
-					id, _ := k.id()
-					c.keys[id].paths[imagePath] = true
-				}
-			}
-			return
-		}
+		// Seen this content before: the extra path is noted, but its certificates count once.
+		seen = len(b.paths) > 0
 		b.paths[imagePath] = true
 	}
-	for _, k := range found {
+	for i, k := range found {
 		id := c.add(imagePath, k)
-		if store != "" && k.kind == KindCert {
+		if store != "" && k.kind == KindCert && !seen {
 			c.keys[id].stores[store] = true
 			c.bundles[store].keys = append(c.bundles[store].keys, id)
+		}
+		if each != nil {
+			each(i, id)
 		}
 	}
 }
@@ -216,7 +225,7 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 		if row.cert == nil || imagePath < row.certPath {
 			row.cert, row.certPath = k.cert, imagePath
 		}
-		// A self-signed cert's own signature proves nothing, so its digest doesn't matter.
+		// A self-signed cert's own signature proves nothing, its digest doesn't matter.
 		if g, weak := GradeDigest(k.cert.sigHash); weak && !k.cert.selfSigned {
 			s := c.sigs[k.cert.fingerprint]
 			if s == nil {
@@ -229,7 +238,7 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 	return id
 }
 
-// LinkSecret ties a secrets.private-key finding to its inventory row, so the two can be
+// LinkSecret ties a secrets.private-key finding to its inventory row, the two can be
 // matched up in the report.
 func (c *Collector) LinkSecret(id, sha string) {
 	if row := c.keys[id]; row != nil && sha != "" {
@@ -424,7 +433,7 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 	for _, k := range rows {
 		grades[k.id] = k.grade()
 	}
-	// Worst first, then by name and path, so the report reads the same every run.
+	// Worst first, then by name and path, the report reads the same every run.
 	first := func(k *key) string {
 		if ps := sortedKeys(k.paths); len(ps) > 0 {
 			return ps[0]

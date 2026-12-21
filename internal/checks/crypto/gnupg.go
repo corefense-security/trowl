@@ -3,7 +3,7 @@ package crypto
 // GnuPG's agent keeps each secret key in private-keys-v1.d as an S-expression: canonical
 // ((21:protected-private-key(3:rsa(1:n257:...))) or the "extended" text form GnuPG 2.2 and
 // later write (Key: (private-key (ecc (curve Ed25519)(q #40...#)...))). Protection only covers
-// the secret parameters, so the algorithm and public key are always readable. That gives the
+// the secret parameters, the algorithm and public key are always readable. That gives the
 // key's strength, and its SPKI ties it to the same key in a keyring.
 
 import (

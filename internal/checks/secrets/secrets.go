@@ -80,7 +80,7 @@ func setHash(value []byte, ev *pyjson.Obj) {
 }
 
 // setStrength adds what the crypto check makes of the key. key_id is the crypto inventory row
-// for the same key, so the report can link the two. The finding stays one per key: its
+// for the same key, the report can link the two. The finding stays one per key: its
 // strength goes here, not into a crypto finding of its own.
 func setStrength(imagePath string, info cryptocheck.Info, ok bool, ev *pyjson.Obj) {
 	if !ok {
@@ -167,9 +167,16 @@ func wholeFileKeys(imagePath string, data []byte) []model.Finding {
 					"Its contents can't be read without the password, which may well ship alongside it.")
 			case hasKey:
 				return finding("Unprotected PKCS#12 keystore", false, info, true,
-					"The keystore opens with an empty password, so its private key is as good as in the clear.")
+					"The keystore opens with an empty password, its private key is as good as in the clear.")
 			}
 		}
+	}
+	if info, encrypted, ok := cryptocheck.DescribeDER(data); ok {
+		word := "Unencrypted"
+		if encrypted {
+			word = "Encrypted"
+		}
+		return finding(word+" DER private key", encrypted, info, true, "")
 	}
 	if info, ok := cryptocheck.DescribeDropbear(data); ok {
 		return finding("Unencrypted Dropbear private key", false, info, true, "")
@@ -193,14 +200,22 @@ func embeddedKeys(imagePath, real string) []model.Finding {
 	var out []model.Finding
 	found, _ := cryptocheck.ScanELF(real)
 	for _, e := range found {
+		if !e.Private() {
+			continue // public keys and certificates aren't secrets; the crypto check grades them
+		}
 		info := e.Info()
-		// A library's own test key is published with its source, so shipping it exposes
+		// A library's own test key is published with its source, shipping it exposes
 		// nothing. It still gets its inventory row, tagged, from the crypto check.
 		if _, known := cryptocheck.KnownTestKey(info.ID); known {
 			continue
 		}
 		title := "Private key embedded in binary"
-		if e.Encrypted {
+		switch {
+		case e.Format == "PKCS#12" && e.Encrypted:
+			title = "Password-protected PKCS#12 keystore embedded in binary"
+		case e.Format == "PKCS#12":
+			title = "Unprotected PKCS#12 keystore embedded in binary"
+		case e.Encrypted:
 			title = "Encrypted private key embedded in binary"
 		}
 		ev := pyjson.O("offset", e.Offset, "encrypted", e.Encrypted, "embedded", true, "format", e.Format,

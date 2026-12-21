@@ -26,7 +26,7 @@ type rule struct {
 var policy = func() struct{ Keys, Signatures []rule } {
 	var p struct{ Keys, Signatures []rule }
 	if err := yaml.Unmarshal(defaultPolicy, &p); err != nil {
-		panic("crypto policy: " + err.Error()) // embedded, so a test catches this
+		panic("crypto policy: " + err.Error()) // embedded, a test catches this
 	}
 	return p
 }()

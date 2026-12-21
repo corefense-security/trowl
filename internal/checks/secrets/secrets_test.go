@@ -344,3 +344,44 @@ func TestPGPPrivateBlock(t *testing.T) {
 	}
 	requireHash(t, rows[0], bytes.TrimSpace([]byte(armored)))
 }
+
+// A standalone DER private key is a secret; DER public keys and certificates aren't.
+func TestDERKeyFiles(t *testing.T) {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	p8, _ := x509.MarshalPKCS8PrivateKey(k)
+	rows := scanText(t, "/etc/app/device.key", string(p8))
+	if len(rows) != 1 || rows[0].Title != "Unencrypted DER private key" || rows[0].Evidence.G("curve") != "P-256" {
+		t.Fatalf("DER key: %+v", rows)
+	}
+	requireHash(t, rows[0], p8)
+
+	pub, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	if rows := scanText(t, "/etc/app/device.pub", string(pub)); len(rows) != 0 {
+		t.Errorf("DER public key reported: %+v", rows)
+	}
+}
+
+// Inside a binary only private keys are secrets.
+func TestPublicKeyInBinaryNotASecret(t *testing.T) {
+	k, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	pub, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	pubPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub})
+	elf := "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 600) + string(pub) + "\x00" + string(pubPEM)
+	if rows := scanText(t, "/usr/bin/updater", elf); len(rows) != 0 {
+		t.Errorf("public key in a binary reported as a secret: %+v", rows)
+	}
+}
+
+// A private JWK compiled into a binary is a secret; a public one isn't.
+func TestJWKInBinary(t *testing.T) {
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	b64 := func(n *big.Int) string { return base64.RawURLEncoding.EncodeToString(n.FillBytes(make([]byte, 32))) }
+	pub := `{"kty":"EC","crv":"P-256","x":"` + b64(k.X) + `","y":"` + b64(k.Y) + `"}`
+	priv := `{"crv":"P-256","d":"` + b64(k.D) + `","kty":"EC","x":"` + b64(k.X) + `","y":"` + b64(k.Y) + `"}`
+	elf := "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 600) + pub + "\x00" + priv + "\x00"
+	rows := scanText(t, "/usr/bin/agent", elf)
+	if len(rows) != 1 || rows[0].Title != "Private key embedded in binary" || rows[0].Evidence.G("format") != "JWK" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	requireHash(t, rows[0], []byte(priv))
+}

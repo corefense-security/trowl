@@ -113,7 +113,7 @@ func certDER(t *testing.T, cn string, pub, signer any, parent *x509.Certificate,
 }
 
 // sha1Resign re-signs a certificate with SHA-1 and RSA. crypto/x509 won't make SHA-1
-// certificates any more, so the signature algorithm in the TBS is swapped by hand.
+// certificates any more, the signature algorithm in the TBS is swapped by hand.
 func sha1Resign(t *testing.T, der []byte, key *rsa.PrivateKey) []byte {
 	t.Helper()
 	cert := seqItems(t, der)
@@ -404,6 +404,7 @@ func TestInventoryAndFindings(t *testing.T) {
 	priv := rsaKey(t, 1024)
 	writeFile(t, root, "/etc/keys/private.pem", pemOf("RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(priv)))
 	writeFile(t, root, "/usr/lib/py/tests/fixture.pem", publicPEM(t, &p256.PublicKey))
+	// The weak key again, compiled into a binary: the same row, with the binary as a copy.
 	writeFile(t, root, "/usr/bin/app", append([]byte("\x7fELF"), publicPEM(t, &r1024.PublicKey)...))
 
 	findings, inv := collect(t, root)
@@ -413,7 +414,7 @@ func TestInventoryAndFindings(t *testing.T) {
 		t.Fatalf("weak-key findings: %+v", weak)
 	}
 	paths := weak[0].Evidence.G("paths").([]any)
-	if len(paths) != 2 || paths[0] != "/etc/ssl/weak.pem" || paths[1] != "/opt/app/weak-copy.pem" {
+	if len(paths) != 3 || paths[0] != "/etc/ssl/weak.pem" || paths[1] != "/opt/app/weak-copy.pem" || paths[2] != "/usr/bin/app" {
 		t.Errorf("weak-key paths = %v", paths)
 	}
 	if weak[0].Evidence.G("self_signed") != true || weak[0].Evidence.G("rule") != "rsa-under-2048" {
@@ -471,8 +472,8 @@ func TestInventoryAndFindings(t *testing.T) {
 	if p256Row.G("test_material") != false {
 		t.Error("a key also outside the test tree is tagged as test material")
 	}
-	if rowFor(inv, "/usr/bin/app") != nil {
-		t.Error("ELF contents were scanned")
+	if row := rowFor(inv, "/usr/bin/app"); row == nil || len(row.G("embedded").([]any)) != 1 {
+		t.Errorf("public key compiled into a binary: %v", pyjson.Default(row))
 	}
 
 	// Never the key bytes.

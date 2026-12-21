@@ -75,7 +75,7 @@ keys:
     curve: [P-384, P-521]
     grade: ok
     ref: CNSA 1.0
-  # Composite ML-DSA (ML-DSA-65+ECDSA-P-384 and the like) is named from its ML-DSA half, so
+  # Composite ML-DSA (ML-DSA-65+ECDSA-P-384 and the like) is named from its ML-DSA half,
   # it lands here too: it holds while either half does.
   - id: pq-signature
     alg: ["ML-DSA-*", "SLH-DSA-*", "HashML-DSA-*", "HashSLH-DSA-*"]

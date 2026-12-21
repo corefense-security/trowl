@@ -2,7 +2,7 @@ package crypto
 
 // PKCS #12 keystores (.p12, .pfx): a private key and its certificates in one file, usually
 // behind a password. A keystore counts as unprotected only when its MAC checks out with an
-// empty password, so that's a fact rather than a guess. Contents are read with an empty
+// empty password, that's a fact rather than a guess. Contents are read with an empty
 // password: the legacy 3DES/RC2 format through x/crypto, and the PBES2/AES format OpenSSL 3
 // writes by default here, since x/crypto doesn't do it.
 
@@ -27,6 +27,7 @@ import (
 var (
 	oidData          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
 	oidEncryptedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 6}
+	oidEnvelopedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 3}
 	oidKeyBag        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 1}
 	oidShroudedBag   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 2}
 	oidCertBag       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 12, 10, 1, 3}
@@ -78,7 +79,7 @@ func parsePFX(data []byte) (pfxKeystore, bool) {
 		return pfxKeystore{}, false
 	}
 	var authSafe []byte
-	if _, err := asn1.Unmarshal(pfx.AuthSafe.Content.Bytes, &authSafe); err != nil {
+	if _, err := asn1.Unmarshal(pfx.AuthSafe.Content.Bytes, &authSafe); err != nil || !authSafeOK(authSafe) {
 		return pfxKeystore{}, false
 	}
 	ks := pfxKeystore{}
@@ -100,7 +101,7 @@ func parsePFX(data []byte) (pfxKeystore, bool) {
 					ks.keys = append(ks.keys, k)
 				}
 			case "PRIVATE KEY": // ToPEM's label, whatever the encoding (PKCS #1 or SEC 1) inside
-				if k, ok := validDER(b.Bytes); ok {
+				if k, ok := privateDER(b.Bytes); ok {
 					ks.keys = append(ks.keys, k)
 				}
 			}
@@ -111,8 +112,42 @@ func parsePFX(data []byte) (pfxKeystore, bool) {
 	return ks, true
 }
 
+// authSafeOK checks a keystore's contents are PKCS #7 data, encrypted or enveloped data. A MAC
+// that fails reads as a password, this is what keeps a broken file from passing as locked.
+func authSafeOK(authSafe []byte) bool {
+	var infos []contentInfoASN
+	if !unmarshalAll(authSafe, &infos) || len(infos) == 0 {
+		return false
+	}
+	for _, ci := range infos {
+		if !ci.ContentType.Equal(oidData) && !ci.ContentType.Equal(oidEncryptedData) && !ci.ContentType.Equal(oidEnvelopedData) {
+			return false
+		}
+	}
+	return true
+}
+
+// pfxItems lists what a keystore holds, each tagged with it. A locked keystore stands as one
+// encrypted private key: nothing inside can be read.
+func pfxItems(data []byte) ([]keyInfo, bool) {
+	ks, ok := parsePFX(data)
+	if !ok {
+		return nil, false
+	}
+	var out []keyInfo
+	for _, k := range ks.keys {
+		k.keystore = "PKCS#12"
+		out = append(out, k)
+	}
+	if ks.protected {
+		out = append(out, keyInfo{kind: KindPrivate, alg: "unknown (encrypted PKCS#12)", raw: data,
+			encrypted: true, keystore: "PKCS#12"})
+	}
+	return out, true
+}
+
 // emptyPasswordMAC checks the keystore's MAC against an empty password. Tools disagree on
-// whether that's a BMPString holding just its terminator or no bytes at all, so both are tried.
+// whether that's a BMPString holding just its terminator or no bytes at all, both are tried.
 func emptyPasswordMAC(md macDataASN, authSafe []byte) bool {
 	newHash := hashFor(md.Mac.Algorithm.Algorithm)
 	if newHash == nil || md.Iterations < 1 || md.Iterations > 10_000_000 {

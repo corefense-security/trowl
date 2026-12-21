@@ -139,7 +139,7 @@ func fromSPKI(kind string, der []byte) (keyInfo, bool) {
 	return keyInfo{kind: kind, alg: alg, bits: bits, curve: c, spki: der, raw: der}, true
 }
 
-// marshalPublic encodes a public key as an SPKI. The standard library has no DSA encoder, so
+// marshalPublic encodes a public key as an SPKI. The standard library has no DSA encoder,
 // that one is built by hand.
 func marshalPublic(pub any) []byte {
 	if k, ok := pub.(*dsa.PublicKey); ok {
@@ -263,7 +263,7 @@ func parsePKCS8(der []byte) keyInfo {
 		if _, err := asn1.Unmarshal(p.Algo.Parameters.FullBytes, &params); err == nil && params.P != nil {
 			k := keyInfo{kind: KindPrivate, alg: "DSA", bits: params.P.BitLen(), raw: der}
 			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && x != nil {
-				// PKCS#8 keeps only x, so work out y = g^x mod p for the SPKI.
+				// PKCS#8 keeps only x, work out y = g^x mod p for the SPKI.
 				y := new(big.Int).Exp(params.G, x, params.P)
 				k.spki = marshalPublic(&dsa.PublicKey{Parameters: dsa.Parameters{P: params.P, Q: params.Q, G: params.G}, Y: y})
 			}
@@ -295,8 +295,24 @@ func parsePKCS8(der []byte) keyInfo {
 		return keyInfo{kind: KindPrivate, alg: "RSA", raw: der}
 	}
 	if pq := pqAlg(oid); pq != "" {
-		// The private key formats for these may not carry the public key, so there is no SPKI.
-		return keyInfo{kind: KindPrivate, alg: pq, raw: der}
+		// The public key, and so the SPKI that ties this key to its certificate, comes from the
+		// key itself where the format allows, else from RFC 5958's optional copy alongside it.
+		k := keyInfo{kind: KindPrivate, alg: pq, raw: der}
+		var pub []byte
+		if seed, expanded, ok := pqKeyParts(pq, p.PrivateKey); ok {
+			pub, _ = pqPublic(pq, seed, expanded)
+		}
+		var v2 oneAsymmetricKey
+		if pub == nil && unmarshalAll(der, &v2) && pqPublicOK(pq, v2.PublicKey.Bytes) {
+			pub = v2.PublicKey.Bytes
+		}
+		if pub != nil {
+			if spki, err := asn1.Marshal(spkiASN{Algorithm: pkix.AlgorithmIdentifier{Algorithm: oid},
+				PublicKey: asn1.BitString{Bytes: pub, BitLength: 8 * len(pub)}}); err == nil {
+				k.spki = spki
+			}
+		}
+		return k
 	}
 	if g, ok := gost[oid.String()]; ok {
 		return keyInfo{kind: KindPrivate, alg: g.name, bits: g.bits, raw: der}
@@ -420,7 +436,7 @@ func fromSSHWire(kind string, wire []byte) (keyInfo, bool) {
 const opensshMagic = "openssh-key-v1\x00"
 
 // parseOpenSSH reads the openssh-key-v1 header. The public key sits there in the clear even
-// when the private part is encrypted, so an encrypted key still gets its algorithm and size.
+// when the private part is encrypted, an encrypted key still gets its algorithm and size.
 func parseOpenSSH(der []byte) keyInfo {
 	fail := keyInfo{kind: KindPrivate, alg: "unknown", raw: der}
 	if !bytes.HasPrefix(der, []byte(opensshMagic)) {
@@ -468,15 +484,7 @@ func parsePrivatePEM(label string, b *pem.Block) keyInfo {
 	case "EC PRIVATE KEY":
 		return parseSEC1(b.Bytes, nil)
 	case "DSA PRIVATE KEY":
-		var k struct {
-			Version       int
-			P, Q, G, Y, X *big.Int
-		}
-		if _, err := asn1.Unmarshal(b.Bytes, &k); err != nil || k.P == nil {
-			return keyInfo{kind: KindPrivate, alg: "DSA", raw: b.Bytes}
-		}
-		spki := marshalPublic(&dsa.PublicKey{Parameters: dsa.Parameters{P: k.P, Q: k.Q, G: k.G}, Y: k.Y})
-		return keyInfo{kind: KindPrivate, alg: "DSA", bits: k.P.BitLen(), spki: spki, raw: b.Bytes}
+		return opensslDSA(b.Bytes)
 	case "ENCRYPTED PRIVATE KEY":
 		return keyInfo{kind: KindPrivate, alg: "unknown (encrypted)", encrypted: true, raw: b.Bytes}
 	case "OPENSSH PRIVATE KEY":
@@ -510,7 +518,7 @@ func nameString(raw []byte) string {
 	return n.String()
 }
 
-// parseCert reads a DER certificate. The fields we grade on are read by hand, so certificates
+// parseCert reads a DER certificate. The fields we grade on are read by hand, certificates
 // the standard library rejects (unknown algorithms, odd encodings) are still covered; the
 // extras come from crypto/x509 when it can parse them.
 func parseCert(der []byte) (keyInfo, bool) {
@@ -589,7 +597,7 @@ func pemBlocks(data []byte) []pemBlock {
 	return out
 }
 
-// decodePEM decodes one block. A key pasted into JSON has its newlines escaped, so those are
+// decodePEM decodes one block. A key pasted into JSON has its newlines escaped, those are
 // put back first.
 func decodePEM(text []byte) *pem.Block {
 	if !bytes.Contains(text, []byte("\n")) && bytes.Contains(text, []byte(`\n`)) {
@@ -726,26 +734,24 @@ func parseFile(imagePath string, data []byte) []keyInfo {
 	out = append(out, jwkKeys(data)...)
 	out = append(out, ssh2PublicKeys(data)...)
 	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 {
-		if ks, ok := parsePFX(data); ok {
-			for _, k := range ks.keys {
-				k.keystore = "PKCS#12"
-				out = append(out, k)
-			}
-			if ks.protected {
-				// Nothing inside can be read, but the keystore is still a private key shipped.
-				out = append(out, keyInfo{kind: KindPrivate, alg: "unknown (encrypted PKCS#12)", raw: data,
-					encrypted: true, keystore: "PKCS#12"})
-			}
-			return out
+		if items, ok := pfxItems(data); ok {
+			return append(out, items...)
 		}
 	}
 	out = append(out, puttyKeys(data)...)
 	if isSSHPublicFile(imagePath) {
 		out = append(out, sshPublicKeys(data)...)
 	}
-	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 && derExts[strings.ToLower(path.Ext(imagePath))] {
-		if k, ok := parseCert(data); ok {
+	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 {
+		// A file that is exactly one DER object: a private or public key, certificate, request
+		// or DH parameters, held to the same checks as one found inside a binary. A certificate
+		// those checks turn down (an algorithm Trowl doesn't know) is still read by its extension.
+		if k, ok := derObject(data); ok {
 			out = append(out, k)
+		} else if derExts[strings.ToLower(path.Ext(imagePath))] {
+			if k, ok := parseCert(data); ok {
+				out = append(out, k)
+			}
 		}
 	}
 	return out

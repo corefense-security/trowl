@@ -39,7 +39,7 @@ var compositeMLDSA = map[int]string{
 var oidPKIXAlgs = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6}
 
 // Pre-standard post-quantum schemes as oqs-provider encodes them (its ALGORITHMS.md). Each
-// arc belongs to one scheme, so a prefix names it. These OIDs may still change upstream.
+// arc belongs to one scheme, a prefix names it. These OIDs may still change upstream.
 var preStandard = []struct {
 	arc  string
 	name string

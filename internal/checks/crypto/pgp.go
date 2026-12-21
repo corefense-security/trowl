@@ -2,7 +2,7 @@ package crypto
 
 // OpenPGP keys, as package managers keep them: armored blocks (.asc) and binary keyrings
 // (apt's trusted.gpg.d, RPM and opkg feed keys, secring.gpg). Packets are read by hand (RFC 9580),
-// for versions 3 to 6, so old DSA and Elgamal keys and new Ed25519 and post-quantum ones are
+// for versions 3 to 6, old DSA and Elgamal keys and new Ed25519 and post-quantum ones are
 // all named. A binary file only counts as a keyring if every packet in it parses.
 
 import (
@@ -146,7 +146,7 @@ func curveOID(b []byte) (asn1.ObjectIdentifier, []byte, bool) {
 }
 
 // pgpKeyMaterial reads an algorithm's public key fields. It returns the key and how many bytes
-// they took, so the public part of a secret key packet can be fingerprinted.
+// they took, the public part of a secret key packet can be fingerprinted.
 func pgpKeyMaterial(algo byte, m []byte) (keyInfo, int, bool) {
 	var k keyInfo
 	rest := m
