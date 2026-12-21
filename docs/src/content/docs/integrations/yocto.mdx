@@ -157,7 +157,7 @@ Set `BB_NO_NETWORK = "1"` for offline scans. CVE feeds must already be cached in
 
 ## Scanning build outputs by hand
 
-The layer always scans an image. Run Trowl on the deploy folder yourself to check the SBOM on its own.
+The layer always scans an image, and it doesn't pass a VEX file. Run Trowl on the deploy folder yourself for either.
 
 ### SBOM only
 
@@ -168,6 +168,21 @@ cd tmp/deploy/images/qemux86-64
 trowl scan --sbom core-image-minimal-qemux86-64.rootfs.spdx.tar.zst \
   --kernel-config /path/to/.config --kernel-tree /path/to/linux -o ~/trowl-sbom
 ```
+
+### Yocto VEX
+
+Add `INHERIT += "vex"` to `local.conf` and `vex.bbclass` writes the CVE statuses of every recipe in the image to the deploy folder. On Wrynose the file is `<IMAGE_LINK_NAME>.vex.json`, and on Scarthgap `<IMAGE_LINK_NAME>.json`.
+
+Pass it with `--vex`, together with the SBOM from the same build. See [Yocto .vex.json](../../features/cves-vex/#yocto-vexjson).
+
+```sh
+trowl scan core-image-minimal-qemux86-64.rootfs.ext4 \
+  --sbom core-image-minimal-qemux86-64.rootfs.spdx.json \
+  --vex core-image-minimal-qemux86-64.rootfs.vex.json \
+  --kernel-tree /path/to/linux --override -o ~/trowl-vex
+```
+
+The file holds the build's cve-check results. `--override` lets Trowl's kernel check clear kernel CVEs whose code isn't built. See [Letting Trowl's kernel check win](../../features/cves-vex/#override).
 
 ## Known issues
 

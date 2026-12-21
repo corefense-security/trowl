@@ -54,7 +54,7 @@ The top-level keys are:
 | `fstab` | Mount entries and missing flags |
 | `kernel` | Config source, version, arch, baseline results, policy, modules and module signers |
 | `sbom` | Components, presence status and the dependency graph. `null` without `--sbom` |
-| `cves` | CVE rows with status, CVSS, KEV, EPSS, links, kernel assessment and any VEX file statement |
+| `cves` | CVE rows with status, CVSS, KEV, EPSS, links, kernel assessment, any VEX file statement and a `rejected` flag |
 | `crypto_inventory` | Every key and certificate with its grade, and the trust stores. `null` in an SBOM-only scan |
 | `overview` | The AI summary if a model ran |
 
