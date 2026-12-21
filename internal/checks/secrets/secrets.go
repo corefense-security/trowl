@@ -22,8 +22,6 @@ import (
 
 const maxBytes = 4 * 1024 * 1024
 
-var elfMagic = []byte("\x7fELF")
-
 // pemBegin matches the BEGIN line. The matching END line (same kind, within 8192 bytes) is found
 // by hand because Go's regexp has no backreferences.
 var pemBegin = regexp.MustCompile(`-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED |ED25519 )?PRIVATE KEY)-----`)
@@ -119,6 +117,32 @@ func pemMatches(data []byte) []pemMatch {
 	return out
 }
 
+// embeddedKeys reports the private keys compiled into a binary. The hash covers the key's bytes
+// as they sit in the file: the PEM text, or the DER.
+func embeddedKeys(imagePath, real string) []model.Finding {
+	var out []model.Finding
+	found, _ := cryptocheck.ScanELF(real)
+	for _, e := range found {
+		info := e.Info()
+		// A library's own test key is published with its source, so shipping it exposes
+		// nothing. It still gets its inventory row, tagged, from the crypto check.
+		if _, known := cryptocheck.KnownTestKey(info.ID); known {
+			continue
+		}
+		title := "Private key embedded in binary"
+		if e.Encrypted {
+			title = "Encrypted private key embedded in binary"
+		}
+		ev := pyjson.O("offset", e.Offset, "encrypted", e.Encrypted, "embedded", true, "format", e.Format,
+			"section", nilIfEmpty(e.Where.Section))
+		setHash(e.Raw, ev)
+		setStrength(imagePath, info, true, ev)
+		out = append(out, model.Finding{Check: "secrets.private-key", Path: imagePath, Title: title,
+			Detail: "Anyone with a copy of the firmware can extract it.", Evidence: ev})
+	}
+	return out
+}
+
 func ScanFile(imagePath, real string) []model.Finding {
 	var findings []model.Finding
 	var hostKey *pyjson.Obj
@@ -132,6 +156,11 @@ func ScanFile(imagePath, real string) []model.Finding {
 			Evidence: hostKey,
 		})
 	}
+	if cryptocheck.IsELFFile(real) {
+		// Only private keys are looked for in binaries, and only ones the crypto check can
+		// prove are real; tokens and the like would be guesswork among machine code.
+		return append(findings, embeddedKeys(imagePath, real)...)
+	}
 	fi, err := os.Stat(real)
 	if err != nil || fi.Size() > maxBytes {
 		return findings
@@ -142,9 +171,6 @@ func ScanFile(imagePath, real string) []model.Finding {
 	}
 	if hostKey != nil {
 		setHash(data, hostKey)
-	}
-	if bytes.HasPrefix(data, elfMagic) {
-		return findings // the ELF checks cover binaries, and keys there are rare and noisy
 	}
 
 	for _, m := range pemMatches(data) {
@@ -169,7 +195,7 @@ func ScanFile(imagePath, real string) []model.Finding {
 		if encrypted {
 			word = "Encrypted"
 		}
-		ev := pyjson.O("offset", m.start, "encrypted", encrypted)
+		ev := pyjson.O("offset", m.start, "encrypted", encrypted, "embedded", false)
 		setHash(data[m.start:m.end], ev)
 		info, ok := cryptocheck.DescribePrivateKey(data[m.start:m.end])
 		setStrength(imagePath, info, ok, ev)
@@ -191,7 +217,7 @@ func ScanFile(imagePath, real string) []model.Finding {
 		if tail := puttyEnd.FindIndex(data[loc[1]:end]); tail != nil {
 			end = loc[1] + tail[1]
 		}
-		ev := pyjson.O("offset", loc[0], "encrypted", encrypted)
+		ev := pyjson.O("offset", loc[0], "encrypted", encrypted, "embedded", false)
 		setHash(bytes.TrimSpace(data[loc[0]:end]), ev)
 		info, ok := cryptocheck.DescribePuTTY(data[loc[0]:end])
 		setStrength(imagePath, info, ok, ev)

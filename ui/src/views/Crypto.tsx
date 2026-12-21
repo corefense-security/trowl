@@ -39,11 +39,13 @@ function Flags({ k }: { k: CryptoKey }) {
   const tags: [string, string][] = [];
   if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
     ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
+  if (k.embedded?.length) tags.push(["In binary", "Compiled into a binary, so anyone with the firmware can extract it"]);
+  if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, so it exposes nothing`]);
   if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
   if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
   if (!k.quantum_vulnerable && k.grade === "ok") tags.push(["Quantum-safe", "Not broken by a large quantum computer"]);
-  if (k.test_material) tags.push(["Test", TEST_NOTE]);
+  if (k.test_material && !k.known_test_key) tags.push(["Test", TEST_NOTE]);
   if (k.trust_store) tags.push(["Trust store", "In a CA bundle, so counted under its trust store finding"]);
   if (!tags.length) return null;
   return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
@@ -95,9 +97,10 @@ function Strength({ inv }: { inv: CryptoInventory }) {
           <div><div className="l"><i className="swatch" style={{ background: "var(--serious)" }} />Private keys</div>
             <div className="n num">{s.private_keys.toLocaleString()}</div><div className="f">shipped in the image</div></div>
         </div>
-        {(s.trust_store > 0 || s.test_material > 0) && (
+        {(s.trust_store > 0 || s.test_material > 0 || !!s.known_test_keys) && (
           <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>
             {s.trust_store > 0 && `${s.trust_store.toLocaleString()} more in trust stores, counted on their own. `}
+            {!!s.known_test_keys && `${s.known_test_keys.toLocaleString()} known library test key${s.known_test_keys === 1 ? "" : "s"}, not counted. `}
             {s.test_material > 0 && `${s.test_material.toLocaleString()} only in test directories.`}
           </p>
         )}
@@ -197,6 +200,14 @@ function SecretSheet({ f, onClose }: { f: Finding; onClose: () => void }) {
   );
 }
 
+/** The key's hash: the SubjectPublicKeyInfo's SHA-256, or for a key with no SPKI (GOST, Ed448,
+ *  post-quantum private keys) the SHA-256 of its encoding, which is what its inventory id holds. */
+function KeyHash({ k }: { k: CryptoKey }) {
+  if (k.spki_sha256) return <><span>SPKI SHA-256</span><code className="vs">{k.spki_sha256}</code></>;
+  if (k.id.startsWith("sha256:")) return <><span>Key SHA-256</span><code className="vs" title="No SPKI, so this hashes the key's own encoding">{k.id.slice(7)}</code></>;
+  return null;
+}
+
 /** Every path a key was seen at. A module signer can have thousands, so those are paged out in steps. */
 function PathList({ k }: { k: CryptoKey }) {
   const [n, setN] = useState(50);
@@ -228,12 +239,26 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
         <div className="kv">
           <span>Grade</span><span><GradeLabel g={k.grade} note={k.note} />{k.rule && <span className="muted"> ({k.rule})</span>}</span>
           {k.why && <><span>Why</span><span>{k.why}</span></>}
+          {k.known_test_key && <><span>Known test key</span><span>{k.known_test_key}, published with the library's source</span></>}
           <span>Algorithm</span><span>{k.alg}</span>
           <span>Size</span><span>{size(k)}{k.curve && k.bits ? ` · ${k.bits} bits` : ""}</span>
           <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer" : k.grade === "ok" ? "Quantum-safe" : <span className="muted">–</span>}</span>
           {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
-          {k.spki_sha256 && <><span>SPKI SHA-256</span><code className="vs">{k.spki_sha256}</code></>}
+          <KeyHash k={k} />
         </div>
+
+        {!!k.embedded?.length && (<>
+          <h4>Embedded in <span className="num">({k.embedded.length})</span></h4>
+          {k.embedded.map((e) => (
+            <div className="kv cr-embed" key={`${e.path}@${e.offset}`}>
+              <span>Binary</span><code className="vs">{e.path}</code>
+              <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
+              {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
+              <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
+              <span>SHA-256</span><code className="vs" title="SHA-256 of the key's bytes at this offset">{e.sha256}</code>
+            </div>
+          ))}
+        </>)}
 
         {c && (<>
           <h4>Certificate</h4>
@@ -319,6 +344,8 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
 
   const needle = q.trim().toLowerCase();
   const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
+  // What the headline counts: no trust store members and no libraries' own test keys.
+  const counted = useMemo(() => standalone.filter((k) => !k.known_test_key), [standalone]);
 
   // Trust store members fold under their bundle, so a CA bundle reads as one row until opened.
   const items = useMemo(() => {
@@ -331,9 +358,13 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     const matchSecret = (f: Finding) => (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
       (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
       (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
+    // What the image itself carries comes first. Test material, keys in test directories and
+    // libraries' own test keys alike, goes last, after the trust stores, whatever its grade.
+    const others = loose.map((f, i) => ({ t: "secret" as const, f, i })).filter((x) => matchSecret(x.f));
+    const isTest = (x: { f: Finding }) => !!(x.f.evidence as SecretEv).test_material;
     const out: Item[] = [
-      ...loose.map((f, i) => ({ t: "secret" as const, f, i })).filter((x) => matchSecret(x.f)),
-      ...standalone.filter(match).map((k) => ({ t: "key" as const, k })),
+      ...others.filter((x) => !isTest(x)),
+      ...standalone.filter((k) => !k.test_material && match(k)).map((k) => ({ t: "key" as const, k })),
     ];
     for (const s of inv?.trust_stores ?? []) {
       const members = keys.filter((k) => k.trust_store && k.paths.some((p) => s.paths.includes(p)) && match(k));
@@ -341,6 +372,8 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
       out.push({ t: "store", s, members });
       if (open.has(s.sha256)) out.push(...members.map((k) => ({ t: "key" as const, k, store: s })));
     }
+    out.push(...standalone.filter((k) => k.test_material && match(k)).map((k) => ({ t: "key" as const, k })),
+      ...others.filter(isTest));
     return out;
   }, [keys, standalone, loose, inv, needle, grade, kind, tests, open]);
   const page = usePage(items, `${needle}|${grade}|${kind}|${tests}`, true); // fixed at 10 rows, pager always shown
@@ -367,7 +400,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
           note="Secrets are judged by exposure, crypto by strength. A shipped private key is one row, with its strength beside it; every other key and certificate is listed too, good ones included." />
       </section>
       {inv && <Strength inv={inv} />}
-      {inv && <ByAlgorithm keys={standalone} inStores={inv.summary.trust_store} />}
+      {inv && <ByAlgorithm keys={counted} inStores={inv.summary.trust_store} />}
 
       <div className="span-12">
         {!inv && <div className="card empty">This report predates the crypto inventory, so keys aren't graded. Rescan to see them.</div>}
@@ -375,7 +408,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
           <SearchBox value={q} onChange={setQ} placeholder="Path, algorithm, subject or signer" />
           <Dropdown label="Grade" value={grade} options={gradeOpts} onChange={setGrade} />
           <Dropdown label="Kind" value={kind} options={kindOpts} onChange={setKind} />
-          {anyTest && <Switch label="Test material" on={tests} onChange={setTests} title="Show findings that only sit in test, tests or testdata directories" />}
+          {anyTest && <Switch label="Test material" on={tests} onChange={setTests} title="Show findings that only sit in test, tests or testdata directories, and libraries' own test keys" />}
           <span className="spacer" />
           <span className="muted num" title="Keys and secrets; a trust store counts its certificates">{shown.toLocaleString()} of {total.toLocaleString()}</span>
         </div>

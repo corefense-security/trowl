@@ -272,6 +272,9 @@ func parsePKCS8(der []byte) keyInfo {
 		// The private key formats for these may not carry the public key, so there is no SPKI.
 		return keyInfo{kind: KindPrivate, alg: pq, raw: der}
 	}
+	if g, ok := gost[oid.String()]; ok {
+		return keyInfo{kind: KindPrivate, alg: g.name, bits: g.bits, raw: der}
+	}
 	return keyInfo{kind: KindPrivate, alg: "unknown (" + oid.String() + ")", raw: der}
 }
 
@@ -490,8 +493,31 @@ func decodePEM(text []byte) *pem.Block {
 	if !bytes.Contains(text, []byte("\n")) && bytes.Contains(text, []byte(`\n`)) {
 		text = bytes.ReplaceAll(text, []byte(`\n`), []byte("\n"))
 	}
-	b, _ := pem.Decode(text)
-	return b
+	if b, _ := pem.Decode(text); b != nil {
+		return b
+	}
+	// Some sources keep a key on one line, base64 run straight into the armour, which
+	// pem.Decode won't take. Keys with headers (old-style encryption) always have line breaks.
+	m := pemBegin.FindSubmatchIndex(text)
+	if m == nil {
+		return nil
+	}
+	label := string(text[m[2]:m[3]])
+	end := bytes.LastIndex(text, []byte("-----END "+label+"-----"))
+	if end < m[1] {
+		return nil
+	}
+	body := bytes.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, text[m[1]:end])
+	der, err := base64.StdEncoding.DecodeString(string(body))
+	if err != nil || len(der) == 0 {
+		return nil
+	}
+	return &pem.Block{Type: label, Bytes: der}
 }
 
 // fromPEM reads one PEM block, or returns false for labels that aren't keys or certificates.

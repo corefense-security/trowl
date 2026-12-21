@@ -54,6 +54,13 @@ var curves = map[string]curve{
 	"1.2.156.10197.1.301":   {"SM2", 256},
 }
 
+// gost names the Russian GOST signature algorithms, which GnuTLS and some OpenSSL builds carry.
+var gost = map[string]curve{
+	"1.2.643.2.2.19":    {"GOST R 34.10-2001", 256},
+	"1.2.643.7.1.1.1.1": {"GOST R 34.10-2012", 256},
+	"1.2.643.7.1.1.1.2": {"GOST R 34.10-2012", 512},
+}
+
 // pqAlg names a post-quantum or stateful hash-based algorithm, or "" for any other OID.
 func pqAlg(oid asn1.ObjectIdentifier) string {
 	switch {
@@ -182,7 +189,7 @@ func Label(alg string, bits int, curveName string) string {
 // QuantumVulnerable reports whether Shor's algorithm breaks the key's family.
 func QuantumVulnerable(alg string) bool {
 	switch alg {
-	case "RSA", "DSA", "EC", "ECDSA", "Ed25519", "Ed448", "X25519", "X448", "SM2":
+	case "RSA", "DSA", "EC", "ECDSA", "Ed25519", "Ed448", "X25519", "X448", "SM2", "GOST R 34.10-2001", "GOST R 34.10-2012":
 		return true
 	}
 	return false

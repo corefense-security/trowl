@@ -6,12 +6,12 @@
 // good ones included, so the report doubles as a crypto inventory. A private key therefore gets
 // its one finding from secrets, and only an inventory row here.
 //
-// Everything is read from file contents. Nothing is guessed from names or usage, and ELF files
-// are skipped; kernel module signatures are read by the kconfig check.
+// Everything is read from file contents. Nothing is guessed from names or usage. ELF files are
+// only searched for private keys compiled into them (see embedded.go); kernel module signatures
+// are read by the kconfig check.
 package crypto
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -79,9 +79,18 @@ type key struct {
 	encrypted  bool
 	cert       *certInfo // the first certificate for this key, by path
 	certPath   string
-	secrets    map[string]bool // hashes of the secrets.private-key findings for this key
-	stores     map[string]bool // trust store bundles holding it, by content hash
+	secrets    map[string]bool     // hashes of the secrets.private-key findings for this key
+	stores     map[string]bool     // trust store bundles holding it, by content hash
+	embedded   map[string][]copyAt // binaries it is compiled into, every copy in each
 	signer     *Signer
+}
+
+// copyAt is one copy of a key inside a binary: where it sits, in what form, and the hash of
+// its bytes there, so it can be found and checked in the file.
+type copyAt struct {
+	offset, length int64
+	format, sha256 string
+	where          Location
 }
 
 // bundle is a trust store file. Copies with the same contents count once.
@@ -124,12 +133,22 @@ func NewCollector() *Collector {
 
 // Scan reads one file. imagePath is its path in the image, real where it is on disk.
 func (c *Collector) Scan(imagePath, real string) {
+	if IsELFFile(real) {
+		found, _ := ScanELF(real)
+		for _, e := range found {
+			id := c.add(imagePath, e.key)
+			sum := sha256.Sum256(e.Raw)
+			c.keys[id].embedded[imagePath] = append(c.keys[id].embedded[imagePath],
+				copyAt{e.Offset, e.End - e.Offset, e.Format, hex.EncodeToString(sum[:]), e.Where})
+		}
+		return
+	}
 	fi, err := os.Stat(real)
 	if err != nil || fi.Size() > maxBytes {
 		return
 	}
 	data, err := os.ReadFile(real)
-	if err != nil || bytes.HasPrefix(data, elfMagic) {
+	if err != nil {
 		return
 	}
 	found := parseFile(imagePath, data)
@@ -175,7 +194,8 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 	row := c.keys[id]
 	if row == nil {
 		row = &key{id: id, spki: spki, alg: k.alg, bits: k.bits, curve: k.curve,
-			kinds: map[string]bool{}, paths: map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{}}
+			kinds: map[string]bool{}, paths: map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{},
+			embedded: map[string][]copyAt{}}
 		c.keys[id] = row
 	}
 	row.kinds[k.kind] = true
@@ -215,7 +235,7 @@ func (c *Collector) AddSigner(s Signer) {
 	}
 	c.keys[id] = &key{id: id, alg: s.Alg, bits: s.Bits, curve: s.Curve,
 		kinds: map[string]bool{KindModuleSigner: true}, paths: paths,
-		secrets: map[string]bool{}, stores: map[string]bool{}, signer: &s}
+		secrets: map[string]bool{}, stores: map[string]bool{}, embedded: map[string][]copyAt{}, signer: &s}
 }
 
 // IsTestPath says whether a path sits in a test tree. Keys there are tagged, not dropped.
@@ -228,7 +248,7 @@ func IsTestPath(p string) bool {
 	return false
 }
 
-func sortedKeys(m map[string]bool) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -258,6 +278,9 @@ func (k *key) kind() string {
 }
 
 func (k *key) testMaterial() bool {
+	if _, known := KnownTestKey(k.id); known {
+		return true
+	}
 	if len(k.paths) == 0 {
 		return false
 	}
@@ -307,6 +330,32 @@ func (k *key) evidence(g Grade) *pyjson.Obj {
 	return ev
 }
 
+func knownSource(id string) any {
+	if s, ok := KnownTestKey(id); ok {
+		return s
+	}
+	return nil
+}
+
+func sectionOffset(l Location) any {
+	if l.Section == "" {
+		return nil
+	}
+	return l.SectionOffset
+}
+
+// embeddedIn lists every copy of the key inside a binary, by path and then offset.
+func (k *key) embeddedIn() []any {
+	out := []any{}
+	for _, p := range sortedKeys(k.embedded) {
+		for _, c := range k.embedded[p] { // ScanELF returns them in file order
+			out = append(out, pyjson.O("path", p, "offset", c.offset, "length", c.length, "format", c.format, "sha256", c.sha256,
+				"section", orNil(c.where.Section), "section_offset", sectionOffset(c.where)))
+		}
+	}
+	return out
+}
+
 func (k *key) row(g Grade) *pyjson.Obj {
 	var cert any
 	if k.cert != nil {
@@ -326,7 +375,8 @@ func (k *key) row(g Grade) *pyjson.Obj {
 		"quantum_vulnerable", QuantumVulnerable(k.alg), "spki_sha256", orNil(k.spki),
 		"paths", anyList(sortedKeys(k.paths)), "private_key", k.kinds[KindPrivate], "encrypted", k.encrypted,
 		"secret_sha256", anyList(sortedKeys(k.secrets)), "test_material", k.testMaterial(),
-		"trust_store", len(k.stores) > 0, "certificate", cert)
+		"trust_store", len(k.stores) > 0, "certificate", cert, "embedded", k.embeddedIn(),
+		"known_test_key", knownSource(k.id))
 	if k.signer != nil {
 		row.Set("signer", k.signer.Name)
 		row.Set("digest", k.signer.Digest)
@@ -366,7 +416,7 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 
 	var findings []model.Finding
 	summary := pyjson.O("keys", 0, Broken, 0, Flagged, 0, Unknown, 0, OK, 0, "private_keys", 0,
-		"trust_store", 0, "test_material", 0)
+		"trust_store", 0, "known_test_keys", 0, "test_material", 0)
 	bump := func(k string) { summary.Set(k, summary.G(k).(int)+1) }
 	keyRows := make([]any, 0, len(rows))
 	for _, k := range rows {
@@ -374,6 +424,10 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 		keyRows = append(keyRows, k.row(g))
 		if len(k.stores) > 0 {
 			bump("trust_store") // counted under its trust store finding instead
+			continue
+		}
+		if _, known := KnownTestKey(k.id); known {
+			bump("known_test_keys") // a library's own test key: listed, but not a key the image uses
 			continue
 		}
 		bump("keys")
@@ -509,8 +563,15 @@ func Headline(inv *pyjson.Obj) string {
 		parts = append(parts, plural(p, "private key")+" shipped")
 	}
 	line := plural(n("keys"), "key") + ": " + strings.Join(parts, ", ")
+	var plus []string
 	if ts := n("trust_store"); ts > 0 {
-		line += fmt.Sprintf(" (plus %d in trust stores)", ts)
+		plus = append(plus, fmt.Sprintf("%d in trust stores", ts))
+	}
+	if kt := n("known_test_keys"); kt > 0 {
+		plus = append(plus, plural(kt, "known library test key"))
+	}
+	if len(plus) > 0 {
+		line += " (plus " + strings.Join(plus, ", ") + ")"
 	}
 	return line
 }

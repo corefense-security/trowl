@@ -233,6 +233,14 @@ export interface CryptoKey {
   encrypted: boolean;
   /** Hashes of the secrets.private-key findings for this key. */
   secret_sha256: string[];
+  /** Every copy of the private key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
+  embedded?: {
+    path: string; offset: number; length: number; format: "PEM" | "DER"; sha256: string;
+    /** The ELF section holding it and the offset within that section. Null when the file has no section headers. */
+    section?: string | null; section_offset?: number | null;
+  }[];
+  /** Set when the key is one a library ships for its own tests, naming whose. */
+  known_test_key?: string | null;
   /** Every path is under a test, tests or testdata directory. */
   test_material: boolean;
   /** Also in a CA bundle, so counted under its trust store finding. */
@@ -253,6 +261,8 @@ export interface CryptoInventory {
   summary: {
     keys: number; broken: number; flagged: number; unknown: number; ok: number;
     private_keys: number; trust_store: number; test_material: number;
+    /** Keys libraries ship for their own tests; counted apart, like trust store certificates. Absent in older reports. */
+    known_test_keys?: number;
   };
   trust_stores: {
     paths: string[]; sha256: string; certs: number; test_material: boolean;

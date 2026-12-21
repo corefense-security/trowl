@@ -594,7 +594,7 @@ func cryptoFacts(inv *pyjson.Obj) *pyjson.Obj {
 	weak := []any{}
 	for _, r := range inv.G("keys").([]any) {
 		row := r.(*pyjson.Obj)
-		if row.G("grade") != cryptocheck.Broken || row.G("trust_store") == true {
+		if row.G("grade") != cryptocheck.Broken || row.G("trust_store") == true || row.G("known_test_key") != nil {
 			continue
 		}
 		where := ""

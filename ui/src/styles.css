@@ -642,6 +642,7 @@ code.cmd { color: var(--accent); background: var(--accent-soft); padding: 0 4px;
 .fs-count:hover { color: var(--ink); }
 .cr-flags { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
 .cr-finding { flex-wrap: wrap; gap: 6px; }
+.cr-embed + .cr-embed { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--ring); }
 .cr-cont td { padding-top: 6px; padding-bottom: 6px; }
 .cr-store td { background: var(--surface-2); }
 .cr-store-h { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }

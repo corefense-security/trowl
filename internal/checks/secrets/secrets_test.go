@@ -168,7 +168,7 @@ func TestTokenHashIgnoresSurroundingContent(t *testing.T) {
 }
 
 func TestELFContentsSkipped(t *testing.T) {
-	contents := string(elfMagic) + "ghp_" + strings.Repeat("A", 36)
+	contents := "\x7fELF" + "ghp_" + strings.Repeat("A", 36)
 	if rows := scanText(t, "/usr/bin/app", contents); len(rows) != 0 {
 		t.Fatal("ELF contents should not be scanned for tokens")
 	}
@@ -218,6 +218,47 @@ func TestPrivateKeyStrength(t *testing.T) {
 		t.Error("key in a tests directory not tagged")
 	}
 	requireHash(t, rows[0], bytes.TrimSpace(key)) // the hash covers BEGIN to END, not the newline after
+}
+
+// A key compiled into a binary gets the same one finding as a key file, marked as embedded.
+// Tokens aren't looked for in binaries.
+func TestEmbeddedPrivateKey(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	elf := "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 600) + string(der) + "\x00ghp_" + strings.Repeat("A", 36) +
+		"\x00" + string(pemKey) + "\x00"
+	rows := scanText(t, "/usr/bin/app", elf)
+	if len(rows) != 2 {
+		t.Fatalf("want the DER and PEM copies, got %+v", rows)
+	}
+	for _, r := range rows {
+		ev := r.Evidence
+		if r.Check != "secrets.private-key" || r.Title != "Private key embedded in binary" || ev.G("embedded") != true ||
+			ev.G("curve") != "P-384" || ev.G("encrypted") != false {
+			t.Errorf("finding = %s %s", r.Title, pyjson.Default(ev))
+		}
+	}
+	if rows[0].Evidence.G("format") != "DER" || rows[0].Evidence.G("offset") != int64(607) {
+		t.Errorf("DER finding evidence = %s", pyjson.Default(rows[0].Evidence))
+	}
+	requireHash(t, rows[0], der)
+	requireHash(t, rows[1], bytes.TrimSpace(pemKey))
+	if rows[0].Evidence.G("key_id") != rows[1].Evidence.G("key_id") {
+		t.Error("both copies are the same key")
+	}
+	if rows := scanText(t, "/usr/lib/test/libfixture.so", elf); rows[0].Evidence.G("test_material") != true {
+		t.Error("key in a test directory not tagged")
+	}
+	if rows := scanText(t, "/etc/app/key.pem", string(pemKey)); rows[0].Evidence.G("embedded") != false {
+		t.Error("a key file isn't embedded")
+	}
 }
 
 func scanText(t *testing.T, imagePath, contents string) []model.Finding {
