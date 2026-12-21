@@ -23,8 +23,15 @@ type rule struct {
 	Ref     string   `yaml:"ref"`
 }
 
-var policy = func() struct{ Keys, Signatures []rule } {
-	var p struct{ Keys, Signatures []rule }
+type policyFile struct {
+	Keys, Signatures []rule
+	Expiry           struct {
+		WarnDays int `yaml:"warn_days"`
+	}
+}
+
+var policy = func() policyFile {
+	var p policyFile
 	if err := yaml.Unmarshal(defaultPolicy, &p); err != nil {
 		panic("crypto policy: " + err.Error()) // embedded, a test catches this
 	}

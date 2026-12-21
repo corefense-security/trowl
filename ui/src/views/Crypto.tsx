@@ -32,6 +32,21 @@ function specFor(k: CryptoKey): { href: string; label: string } | null {
   return null;
 }
 
+/** "Expired 12 days ago" or "34 days left". */
+function Expiry({ c }: { c: NonNullable<CryptoKey["certificate"]> }) {
+  if (!c.not_after) return <span className="muted">–</span>;
+  const d = c.days_left;
+  if (d == null) return <>{c.not_after}</>;
+  const color = d < 0 ? "var(--critical)" : c.expiring ? "var(--warning)" : undefined;
+  const note = d < 0 ? `expired ${-d} day${d === -1 ? "" : "s"} ago` : c.expiring ? `${d} day${d === 1 ? "" : "s"} left` : "";
+  return (
+    <span className="st">
+      {color && <i className="dot" style={{ background: color }} />}{c.not_after}
+      {note && <span className="muted">· {note}</span>}
+    </span>
+  );
+}
+
 const TEST_NOTE = "Every copy sits under a test, tests or testdata directory. Probably a fixture, but still shipped.";
 
 function GradeLabel({ g, note }: { g: CryptoGrade; note?: string | null }) {
@@ -65,6 +80,8 @@ function Flags({ k }: { k: CryptoKey }) {
   if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
   if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
   if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, it exposes nothing`]);
+  if (c?.days_left != null && c.days_left < 0) tags.push(["Expired", `Expired on ${c.not_after}`]);
+  else if (c?.expiring) tags.push(["Expires soon", `Expires on ${c.not_after}`]);
   if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
   if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
@@ -122,11 +139,13 @@ function Strength({ inv }: { inv: CryptoInventory }) {
           <div><div className="l"><i className="swatch" style={{ background: "var(--serious)" }} />Private keys</div>
             <div className="n num">{s.private_keys.toLocaleString()}</div><div className="f">shipped in the image</div></div>
         </div>
-        {(s.trust_store > 0 || s.test_material > 0 || !!s.known_test_keys) && (
+        {(s.trust_store > 0 || s.test_material > 0 || !!s.known_test_keys || !!s.expired_certs || !!s.expiring_certs) && (
           <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>
             {s.trust_store > 0 && `${s.trust_store.toLocaleString()} more in trust stores, counted on their own. `}
             {!!s.known_test_keys && `${s.known_test_keys.toLocaleString()} known library test key${s.known_test_keys === 1 ? "" : "s"}, not counted. `}
-            {s.test_material > 0 && `${s.test_material.toLocaleString()} only in test directories.`}
+            {s.test_material > 0 && `${s.test_material.toLocaleString()} only in test directories. `}
+            {!!s.expired_certs && `${s.expired_certs.toLocaleString()} certificate${s.expired_certs === 1 ? "" : "s"} expired. `}
+            {!!s.expiring_certs && `${s.expiring_certs.toLocaleString()} expiring within ${s.expiry_warn_days ?? 90} days.`}
           </p>
         )}
       </div>
@@ -315,7 +334,7 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
               {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" /></span>}
               {c.self_signed && <span className="muted"> · not graded, self-signed</span>}</span>
             <span>CA</span><span>{c.is_ca ? "Yes" : "No"}</span>
-            <span>Expires</span><span>{c.not_after ?? <span className="muted">–</span>}</span>
+            <span>Expires</span><span><Expiry c={c} /></span>
             <span>SHA-256</span><code className="vs">{c.sha256}</code>
           </div>
         </>)}
@@ -498,6 +517,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
                       {GRADES.filter((g) => it.members.some((k) => k.grade === g)).map((g) => (
                         <span key={g} className="st num" title={GRADE[g].hint}><i className="dot" style={{ background: GRADE[g].color }} />{it.members.filter((k) => k.grade === g).length}</span>
                       ))}
+                      {!!it.s.expired && <span className="chip" title="Certificates past their notAfter date on the scan date">{it.s.expired} expired</span>}
                       {it.s.test_material && <span className="chip" title={TEST_NOTE}>Test</span>}
                     </span>
                   </td>

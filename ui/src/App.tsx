@@ -74,7 +74,7 @@ export default function App({ initial, error }: { initial: Report | null; error?
   // keys are counted on their own.
   const brokenKeys = report.crypto_inventory?.keys.filter((k) => k.grade === "broken" && !k.private_key && !k.trust_store &&
     !k.known_test_key).length ?? 0;
-  const cryptoBadge = secretCount + brokenKeys;
+  const cryptoBadge = secretCount + brokenKeys + (report.crypto_inventory?.summary.expired_certs ?? 0);
   const binaries = report.binaries.filter((b) => b.kind === "executable" || b.kind === "library").length;
   // `off` is the sidebar note for a page with nothing to show. `why` is its tooltip.
   const nav: { id: Route; label: string; icon: ReactNode; badge?: number; group?: string; off?: string; why?: string }[] = [

@@ -195,9 +195,13 @@ func writeFile(t *testing.T, root, p string, data []byte) {
 func collect(t *testing.T, root string) ([]model.Finding, *pyjson.Obj) {
 	t.Helper()
 	c := NewCollector()
+	c.now = testNow // fixed, for test certificates to stay valid
 	unpack.IterFiles(root, c.Scan)
 	return c.Finish()
 }
+
+// testNow is the scan date tests run at.
+var testNow = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 func rowFor(inv *pyjson.Obj, path string) *pyjson.Obj {
 	for _, r := range inv.G("keys").([]any) {

@@ -103,6 +103,10 @@ keys:
     why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
     ref: NSA advisory 2026-12-02
 
+# A certificate past its notAfter date is expired. One within warn_days of it is expiring.
+expiry:
+  warn_days: 90
+
 signatures:
   - id: md5-signature
     digest: [md2, md5]

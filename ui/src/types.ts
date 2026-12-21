@@ -257,6 +257,10 @@ export interface CryptoKey {
   certificate: {
     subject: string; issuer: string; sig_alg: string; sig_hash: string | null;
     self_signed: boolean; is_ca: boolean; not_after: string | null; sha256: string;
+    /** Days left on the scan date, negative once expired. Absent in older reports. */
+    days_left?: number | null;
+    /** Not expired, but within the policy's warning window. */
+    expiring?: boolean;
   } | null;
   /** Module signers only. */
   signer?: string;
@@ -272,9 +276,13 @@ export interface CryptoInventory {
     private_keys: number; trust_store: number; test_material: number;
     /** Keys libraries ship for their own tests; counted apart, like trust store certificates. Absent in older reports. */
     known_test_keys?: number;
+    /** Certificates outside trust stores that have expired, or will within the policy's window. */
+    expired_certs?: number; expiring_certs?: number; expiry_warn_days?: number;
   };
   trust_stores: {
     paths: string[]; sha256: string; certs: number; test_material: boolean;
+    /** Certificates past their notAfter on the scan date. Absent in older reports. */
+    expired?: number;
     by_grade: Partial<Record<CryptoGrade, number>>; by_alg: Record<string, number>;
   }[];
   keys: CryptoKey[];

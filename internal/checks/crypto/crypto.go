@@ -18,6 +18,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/corefense-security/trowl/internal/model"
 	"github.com/corefense-security/trowl/internal/pyjson"
@@ -129,10 +130,13 @@ type Collector struct {
 	keys    map[string]*key
 	bundles map[string]*bundle
 	sigs    map[string]*sigCert
+	certs   map[string]*sigCert // every certificate, by fingerprint, for its expiry
+	now     time.Time           // the scan date that expiry is judged against
 }
 
 func NewCollector() *Collector {
-	return &Collector{keys: map[string]*key{}, bundles: map[string]*bundle{}, sigs: map[string]*sigCert{}}
+	return &Collector{keys: map[string]*key{}, bundles: map[string]*bundle{}, sigs: map[string]*sigCert{},
+		certs: map[string]*sigCert{}, now: time.Now().UTC()}
 }
 
 // Scan reads one file. imagePath is its path in the image, real where it is on disk. A file
@@ -227,6 +231,12 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 		if row.cert == nil || imagePath < row.certPath {
 			row.cert, row.certPath = k.cert, imagePath
 		}
+		ce := c.certs[k.cert.fingerprint]
+		if ce == nil {
+			ce = &sigCert{cert: k.cert, keyID: id, paths: map[string]bool{}}
+			c.certs[k.cert.fingerprint] = ce
+		}
+		ce.paths[imagePath] = true
 		// A self-signed cert's own signature proves nothing, its digest doesn't matter.
 		if g, weak := GradeDigest(k.cert.sigHash); weak && !k.cert.selfSigned {
 			s := c.sigs[k.cert.fingerprint]
@@ -394,12 +404,17 @@ func (k *key) embeddedIn() []any {
 	return out
 }
 
-func (k *key) row(g Grade) *pyjson.Obj {
+func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 	var cert any
 	if k.cert != nil {
+		var left any
+		expiring := false
+		if days, ok := daysLeft(k.cert, now); ok {
+			left, expiring = days, days >= 0 && days <= policy.Expiry.WarnDays
+		}
 		cert = pyjson.O("subject", k.cert.subject, "issuer", k.cert.issuer, "sig_alg", k.cert.sigAlg,
 			"sig_hash", orNil(k.cert.sigHash), "self_signed", k.cert.selfSigned, "is_ca", k.cert.isCA,
-			"not_after", orNil(k.cert.notAfter), "sha256", k.cert.fingerprint)
+			"not_after", orNil(k.cert.notAfter), "days_left", left, "expiring", expiring, "sha256", k.cert.fingerprint)
 	}
 	kinds := []string{}
 	for _, kind := range kindOrder {
@@ -458,12 +473,13 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 
 	var findings []model.Finding
 	summary := pyjson.O("keys", 0, Broken, 0, Flagged, 0, Unknown, 0, OK, 0, "private_keys", 0,
-		"trust_store", 0, "known_test_keys", 0, "test_material", 0)
+		"trust_store", 0, "known_test_keys", 0, "test_material", 0, "expired_certs", 0, "expiring_certs", 0,
+		"expiry_warn_days", policy.Expiry.WarnDays)
 	bump := func(k string) { summary.Set(k, summary.G(k).(int)+1) }
 	keyRows := make([]any, 0, len(rows))
 	for _, k := range rows {
 		g := grades[k.id]
-		keyRows = append(keyRows, k.row(g))
+		keyRows = append(keyRows, k.row(g, c.now))
 		if len(k.stores) > 0 {
 			bump("trust_store") // counted under its trust store finding instead
 			continue
@@ -499,9 +515,71 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 	}
 
 	findings = append(findings, c.sigFindings()...)
+	expiry := c.expiryFindings()
+	for _, f := range expiry {
+		if f.Check == "crypto.expired-cert" {
+			bump("expired_certs")
+		} else {
+			bump("expiring_certs")
+		}
+	}
+	findings = append(findings, expiry...)
 	stores, storeFindings := c.trustStores(grades)
 	findings = append(findings, storeFindings...)
 	return findings, pyjson.O("summary", summary, "trust_stores", stores, "keys", keyRows)
+}
+
+// daysLeft says how many days a certificate has left on the scan date: negative once expired.
+// ok is false when its notAfter couldn't be read.
+func daysLeft(ci *certInfo, now time.Time) (days int, ok bool) {
+	if ci == nil {
+		return 0, false
+	}
+	end, err := time.Parse("2006-01-02", ci.notAfter)
+	if err != nil {
+		return 0, false
+	}
+	return int(end.Sub(now.Truncate(24*time.Hour)).Hours() / 24), true
+}
+
+// expiryFindings reports each certificate that has expired or will within the policy's
+// warning window. Trust store members are counted under their store instead.
+func (c *Collector) expiryFindings() []model.Finding {
+	var out []model.Finding
+	for _, fp := range sortedKeys(c.certs) {
+		s := c.certs[fp]
+		k := c.keys[s.keyID]
+		days, ok := daysLeft(s.cert, c.now)
+		if !ok || len(k.stores) > 0 || days > policy.Expiry.WarnDays {
+			continue
+		}
+		paths := sortedKeys(s.paths)
+		test := true
+		for _, p := range paths {
+			test = test && IsTestPath(p)
+		}
+		ev := k.evidence(k.grade())
+		ev.Set("paths", anyList(paths))
+		ev.Set("test_material", test)
+		ev.Set("self_signed", s.cert.selfSigned)
+		ev.Set("is_ca", s.cert.isCA)
+		ev.Set("not_after", s.cert.notAfter)
+		ev.Set("days_left", days)
+		ev.Set("cert_sha256", s.cert.fingerprint)
+		subject := ""
+		if s.cert.subject != "" {
+			subject = ": " + s.cert.subject
+		}
+		f := model.Finding{Check: "crypto.expiring-cert", Path: paths[0], Evidence: ev,
+			Title:  "Certificate expires on " + s.cert.notAfter + subject,
+			Detail: fmt.Sprintf("%d days left on the scan date.", days)}
+		if days < 0 {
+			f.Check, f.Title = "crypto.expired-cert", "Certificate expired on "+s.cert.notAfter+subject
+			f.Detail = "Peers that check validity reject it."
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 func (c *Collector) sigFindings() []model.Finding {
@@ -578,7 +656,13 @@ func (c *Collector) trustStores(grades map[string]Grade) ([]any, []model.Finding
 		for _, p := range e.paths {
 			test = test && IsTestPath(p)
 		}
-		obj := pyjson.O("paths", anyList(e.paths), "sha256", e.sha, "certs", len(b.keys),
+		expired := 0
+		for _, id := range b.keys {
+			if days, ok := daysLeft(c.keys[id].cert, c.now); ok && days < 0 {
+				expired++
+			}
+		}
+		obj := pyjson.O("paths", anyList(e.paths), "sha256", e.sha, "certs", len(b.keys), "expired", expired,
 			"by_grade", byGrade, "by_alg", byAlg, "test_material", test)
 		out = append(out, obj)
 		findings = append(findings, model.Finding{Check: "crypto.trust-store", Path: e.paths[0],
@@ -603,6 +687,9 @@ func Headline(inv *pyjson.Obj) string {
 	parts := []string{fmt.Sprintf("%d broken", n(Broken)), fmt.Sprintf("%d flagged", n(Flagged))}
 	if p := n("private_keys"); p > 0 {
 		parts = append(parts, plural(p, "private key")+" shipped")
+	}
+	if e := n("expired_certs"); e > 0 {
+		parts = append(parts, plural(e, "certificate")+" expired")
 	}
 	line := plural(n("keys"), "key") + ": " + strings.Join(parts, ", ")
 	var plus []string
