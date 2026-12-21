@@ -7,6 +7,8 @@ sidebar:
 
 Pass `--sbom` for SBOM analysis. Trowl draws the dependency graph, checks every package against the files in the image, and reads the component list for [CVE analysis](../cves-vex).
 
+Without an image, Trowl analyses the SBOM on its own. See [SBOM-only scans](#sbom-only-scans).
+
 ## Supported formats
 
 | Format | Accepted as |
@@ -18,6 +20,44 @@ Pass `--sbom` for SBOM analysis. Trowl draws the dependency graph, checks every 
 :::note
 SPDX 2.3 and CycloneDX XML are not currently supported
 :::
+
+## SBOM-only scans
+
+Leave out the image to scan the SBOM alone.
+
+```sh
+trowl scan --sbom core-image-minimal-qemux86-64.rootfs.spdx.tar.zst -o report
+```
+
+This works with every supported format. Trowl still reads the whole SBOM and checks its CVEs:
+
+| Analysis | Without an image |
+| --- | --- |
+| Dependency graph and table | Same as an image scan |
+| CVE matching | Version matching from the SBOM's CPEs, with the SBOM's own VEX and any `--vex` file |
+| Kernel config checks | Runs on the config passed with `--kernel-config`, with any `--kernel-policy` |
+| Kernel VEX | Needs both `--kernel-tree` and `--kernel-config` |
+
+With no files to read, Trowl skips presence checks, binaries, mount flags, kernel modules and [secrets](../secrets/). The dashboard marks those pages Needs image, and the top bar shows SBOM only.
+
+```sh
+trowl scan --sbom image.spdx.json --kernel-config linux/.config --kernel-tree linux -o report
+```
+
+### Kernel config
+
+`--kernel-config` gives the config of the SBOM's kernel. Trowl runs the same [kernel config checks](../hardening/#kernel-config) as for an image's config. If the config's kernel version differs from the kernel the SBOM lists, the scan stops.
+
+Without `--kernel-config`, the Config page shows Not provided and kernel CVEs stay version matches.
+
+### What changes
+
+- **Package status.** Each component shows Unknown (missing target image). The exception is a component the SBOM itself marks Build-time only: a recipe with no output packages, or a CycloneDX component scoped `excluded`.
+- **Shipped column.** CVE rows show a dash, except Build time. Affected CVEs on build-time components are counted separately, as in an image scan.
+- **Kernel modules.** Trowl can't tell which modules ship. A source file built only into a module counts as Compiled, and the Module not shipped verdict never applies.
+- **Report.** `report.json` has `mode` set to `sbom` and `image` set to `null`. See [JSON report](../../reference/report/#json-report).
+
+`--workdir` and `--keep` do nothing without an image and print a warning.
 
 ## How Trowl reads each format
 
@@ -201,7 +241,7 @@ Trowl uses the SBOM's CVE information and VEX statuses, then adds its own findin
 - **Shipping status.** Presence checks set the Shipped column. Affected CVEs on packages that don't ship are counted separately.
 - **Kernel verdicts.** With `--kernel-tree`, Trowl re-checks the SBOM's kernel CVE statuses against the config. A differing verdict adds a yellow <code class="mark warn">≠</code> to the status and includes the CVE in the [Disagreements](../cves-vex/#disagreements) filter.
 - **Name-only matches.** If the SBOM's CPE has no vendor, the match relies on the product name alone and may refer to another project. The CVE ID appears in yellow, like <code class="warn">CVE-2026-12345</code>.
-- **Kernel version.** The scan stops if the SBOM's kernel release doesn't match `/lib/modules` in the image. The SBOM probably belongs to a different build.
+- **Kernel version.** The scan stops if the SBOM's kernel release doesn't match `/lib/modules` in the image, or the `--kernel-config` of an SBOM-only scan. The SBOM probably belongs to a different build.
 
 ### What Trowl leaves alone
 

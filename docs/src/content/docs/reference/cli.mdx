@@ -9,26 +9,27 @@ sidebar:
 
 ```sh
 trowl scan [options] IMAGE
+trowl scan [options] --sbom FILE
 ```
 
-Scans an image and writes `index.html`, `report.json` and `openvex.json` to the output folder.
+Scans an image and writes `index.html`, `report.json` and `openvex.json` to the output folder. Without an image, it scans the SBOM alone. See [SBOM-only scans](../../features/sbom/#sbom-only-scans).
 
 | Option | Description |
 | --- | --- |
 | `-o`, `--output DIR` | Output folder. Defaults to `trowl-report` |
-| `--sbom FILE` | SPDX 3.0 JSON-LD or CycloneDX JSON. SPDX 2.2 accepts JSON, tar archives such as `IMAGE.spdx.tar.zst` or a document folder |
+| `--sbom FILE` | SPDX 3.0 JSON-LD or CycloneDX JSON. SPDX 2.2 accepts JSON, tar archives such as `IMAGE.spdx.tar.zst` or a document folder. Without an image, Trowl analyses the SBOM's graph and CVEs, with no checks against image files |
 | `--vex FILE` | OpenVEX file, or a separate CycloneDX VEX JSON for `--sbom`. Its statuses override the SBOM's and Trowl's kernel verdicts. See [VEX files](../../features/cves-vex/#vex-files) |
 | `--override` | With `--vex`, Trowl's kernel verdicts replace the file's statuses where they disagree. Userland CVEs keep the file's status. See [Letting Trowl's kernel check win](../../features/cves-vex/#override) |
-| `--kernel-config FILE` | Fallback kernel `.config` when the image has none |
-| `--kernel-tree DIR` | Source tree matching the image's kernel commit and patches. Enables [kernel VEX](../../features/cves-vex/) |
+| `--kernel-config FILE` | Fallback kernel `.config` when the image has none. Without an image, the config of the SBOM's kernel |
+| `--kernel-tree DIR` | Source tree matching the kernel's commit and patches. With its config, from the image or `--kernel-config`, enables [kernel VEX](../../features/cves-vex/) |
 | `--kernel-policy FILE` | YAML to accept known failures or add config checks. See [Team policy](../../features/hardening/#team-policy) |
 | `--no-network` | Use cached CVE data, KEV, EPSS, advisory links and local model weights without internet requests |
 | `--links MODE` | Advisory link checks for `open` (default, excludes fixed CVEs), `all` or `none` |
 | `--no-llm` | Skip the local AI summary and model download |
 | `--model NAME` | Overview summary model. `qwen3.5-4b` (default), `qwen3.5-9b` or `qwen3-4b` |
 | `--cache-dir DIR` | Cache folder for feeds, link results and models. Defaults to `$XDG_CACHE_HOME/trowl` or `~/.cache/trowl` |
-| `--workdir DIR` | Unpack into `DIR` and keep it after scanning |
-| `--keep` | Keep the temporary unpack folder |
+| `--workdir DIR` | Unpack into `DIR` and keep it after scanning. Needs an image |
+| `--keep` | Keep the temporary unpack folder. Needs an image |
 
 With `--no-network`, missing cached data is omitted and a missing model skips the AI summary. See [Offline scans](../architecture/#offline-scans).
 

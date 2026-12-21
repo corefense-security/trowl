@@ -46,7 +46,8 @@ The top-level keys are:
 | Key | Contents |
 | --- | --- |
 | `tool` | Trowl name and version |
-| `image` | Path, detected format, file count and unpack notes |
+| `mode` | `image`, or `sbom` for an [SBOM-only scan](../../features/sbom/#sbom-only-scans) |
+| `image` | Path, detected format, file count and unpack notes. `null` in an SBOM-only scan |
 | `summary` | Finding counts per check, ELF counts, scan time |
 | `findings` | One entry per issue with `check`, `path`, `title`, `detail` and `evidence` |
 | `binaries` | Hardening properties of every ELF file |

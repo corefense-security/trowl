@@ -220,7 +220,7 @@ No rebuild or SBOM list of compiled sources is required. This works with Yocto S
 | Input | Requirement |
 | --- | --- |
 | `--kernel-tree DIR` | Match the image's kernel release. A top-level Makefile mismatch stops the scan. |
-| `--kernel-config FILE` | Full `.config` only if the image has neither `/boot/config-*` nor an embedded config. Defconfigs omit defaults and are rejected. |
+| `--kernel-config FILE` | Full `.config` only if the image has neither `/boot/config-*` nor an embedded config. Always needed in an [SBOM-only scan](../sbom/#sbom-only-scans). Defconfigs omit defaults and are rejected. |
 
 </div>
 

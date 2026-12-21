@@ -155,6 +155,20 @@ The next `bitbake` also builds `trowl-llama-native` from [llama.cpp](https://git
 
 Set `BB_NO_NETWORK = "1"` for offline scans. CVE feeds must already be cached in `~/.cache/trowl` from an online scan. See [Data fetching and caching](../../reference/architecture/#offline-scans).
 
+## Scanning build outputs by hand
+
+The layer always scans an image. Run Trowl on the deploy folder yourself to check the SBOM on its own.
+
+### SBOM only
+
+Pass `--sbom` without an image to check the SBOM on its own. Add the kernel config and source tree for kernel VEX. See [SBOM-only scans](../../features/sbom/#sbom-only-scans).
+
+```sh
+cd tmp/deploy/images/qemux86-64
+trowl scan --sbom core-image-minimal-qemux86-64.rootfs.spdx.tar.zst \
+  --kernel-config /path/to/.config --kernel-tree /path/to/linux -o ~/trowl-sbom
+```
+
 ## Known issues
 
 ### Wrynose rebuild failure

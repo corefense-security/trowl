@@ -18,6 +18,8 @@ CVE analysis matches component versions, checks kernel CVEs against the image's 
 
 Other checks cover ELF hardening, kernel configuration, mounts, [secrets and keys](../../features/secrets/), and compare files listed in the SBOM with those in the image.
 
+An [SBOM-only scan](../../features/sbom/#sbom-only-scans) skips unpacking and the file checks. It keeps the SBOM graph and CVE analysis.
+
 ## Data fetching and caching<span id="network-and-cache"></span><span id="cache"></span>
 
 ### Data sources<span id="external-resources"></span>
