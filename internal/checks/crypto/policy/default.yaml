@@ -1,0 +1,92 @@
+# Grades for the crypto inventory. Rules are tried top to bottom and the first match wins.
+#
+#   alg       key algorithm names (RSA, DSA, EC, Ed25519, ML-DSA-65, ...). Shell patterns work.
+#   curve     EC curve names, for alg EC
+#   min_bits  smallest key size the rule covers
+#   max_bits  largest key size the rule covers
+#   digest    for signature rules, the hash the signature was made with
+#   grade     broken | flagged | ok
+#
+# A key whose algorithm or size couldn't be read (an encrypted PKCS#8 key, say) is graded
+# "unknown" before any rule is tried.
+
+keys:
+  - id: rsa-under-2048
+    alg: [RSA]
+    max_bits: 2047
+    grade: broken
+    why: RSA keys under 2048 bits are within reach of factoring
+    ref: NIST SP 800-131A
+  - id: dsa
+    alg: [DSA]
+    grade: broken
+    why: DSA was withdrawn from FIPS 186-5 and OpenSSH no longer accepts it
+    ref: FIPS 186-5
+  - id: ec-under-224
+    alg: [EC]
+    max_bits: 223
+    grade: broken
+    why: Elliptic curves under 224 bits give less than 112 bits of security
+    ref: NIST SP 800-131A
+
+  - id: nsa-2026-12
+    alg: [RSA]
+    max_bits: 3071
+    grade: flagged
+    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    note: legacy only
+    ref: NSA advisory 2026-12-02
+  - id: nsa-2026-12
+    alg: [EC]
+    curve: [P-256, secp256k1, brainpoolP256r1, brainpoolP256t1]
+    grade: flagged
+    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    ref: NSA advisory 2026-12-02
+  - id: nsa-2026-12
+    alg: [Ed25519]
+    grade: flagged
+    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    ref: NSA advisory 2026-12-02
+
+  - id: cnsa-rsa
+    alg: [RSA]
+    min_bits: 3072
+    grade: ok
+    ref: CNSA 1.0
+  - id: cnsa-ec
+    alg: [EC]
+    curve: [P-384, P-521]
+    grade: ok
+    ref: CNSA 1.0
+  - id: pq-signature
+    alg: ["ML-DSA-*", "SLH-DSA-*"]
+    grade: ok
+    ref: FIPS 204, FIPS 205
+  - id: pq-kem
+    alg: ["ML-KEM-*"]
+    grade: ok
+    ref: FIPS 203
+  - id: stateful-hash
+    alg: [LMS, XMSS, "XMSS^MT"]
+    grade: ok
+    ref: NIST SP 800-208
+
+  # Anything left (P-224, Ed448, X25519, brainpool 384 and 512, ...) works today but isn't on
+  # the CNSA list either.
+  - id: nsa-2026-12
+    alg: ["*"]
+    grade: flagged
+    why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
+    ref: NSA advisory 2026-12-02
+
+signatures:
+  - id: md5-signature
+    digest: [md2, md5]
+    grade: broken
+    why: MD5 signatures can be forged with chosen-prefix collisions
+    ref: RFC 6151
+  - id: sha1-signature
+    digest: [sha1]
+    grade: broken
+    why: SHA-1 signatures can be forged with chosen-prefix collisions
+    ref: NIST SP 800-131A

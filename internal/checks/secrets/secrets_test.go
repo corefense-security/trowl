@@ -2,10 +2,15 @@ package secrets
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +187,37 @@ func TestUnreadHostKeysKeepPathFinding(t *testing.T) {
 			t.Fatalf("unread key should retain a path finding without a hash: %+v", rows)
 		}
 	}
+}
+
+// A real (freshly made) key gets its strength in the evidence, and still only one finding.
+func TestPrivateKeyStrength(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	rows := scanText(t, "/etc/app/key.pem", string(key))
+	if len(rows) != 1 || rows[0].Check != "secrets.private-key" {
+		t.Fatalf("unexpected findings: %+v", rows)
+	}
+	ev := rows[0].Evidence
+	if ev.G("alg") != "EC" || ev.G("bits") != 256 || ev.G("curve") != "P-256" || ev.G("grade") != "flagged" {
+		t.Errorf("evidence = %s", pyjson.Default(ev))
+	}
+	if spki, _ := ev.G("spki_sha256").(string); len(spki) != 64 || ev.G("key_id") != spki {
+		t.Errorf("spki_sha256 = %v, key_id = %v", ev.G("spki_sha256"), ev.G("key_id"))
+	}
+	if ev.G("test_material") != false {
+		t.Error("key outside a test tree tagged as test material")
+	}
+	if rows := scanText(t, "/usr/lib/x/tests/key.pem", string(key)); rows[0].Evidence.G("test_material") != true {
+		t.Error("key in a tests directory not tagged")
+	}
+	requireHash(t, rows[0], bytes.TrimSpace(key)) // the hash covers BEGIN to END, not the newline after
 }
 
 func scanText(t *testing.T, imagePath, contents string) []model.Finding {

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	cryptocheck "github.com/corefense-security/trowl/internal/checks/crypto"
 	"github.com/corefense-security/trowl/internal/model"
 	"github.com/corefense-security/trowl/internal/py"
 	"github.com/corefense-security/trowl/internal/pyjson"
@@ -53,6 +54,37 @@ var hostKeyPaths = regexp.MustCompile(`^/etc/(?:ssh/ssh_host_\w+_key|dropbear/dr
 func setHash(value []byte, ev *pyjson.Obj) {
 	sum := sha256.Sum256(value)
 	ev.Set("sha256", hex.EncodeToString(sum[:]))
+}
+
+// setStrength adds what the crypto check makes of the key. key_id is the crypto inventory row
+// for the same key, so the report can link the two. The finding stays one per key: its
+// strength goes here, not into a crypto finding of its own.
+func setStrength(imagePath string, info cryptocheck.Info, ok bool, ev *pyjson.Obj) {
+	if !ok {
+		return
+	}
+	ev.Set("alg", info.Alg)
+	ev.Set("bits", nilIfZero(info.Bits))
+	ev.Set("curve", nilIfEmpty(info.Curve))
+	ev.Set("spki_sha256", nilIfEmpty(info.SPKI))
+	ev.Set("key_id", info.ID)
+	ev.Set("grade", info.Grade.Level)
+	ev.Set("rule", nilIfEmpty(info.Grade.Rule))
+	ev.Set("test_material", cryptocheck.IsTestPath(imagePath))
+}
+
+func nilIfZero(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 type pemMatch struct {
@@ -139,6 +171,8 @@ func ScanFile(imagePath, real string) []model.Finding {
 		}
 		ev := pyjson.O("offset", m.start, "encrypted", encrypted)
 		setHash(data[m.start:m.end], ev)
+		info, ok := cryptocheck.DescribePrivateKey(data[m.start:m.end])
+		setStrength(imagePath, info, ok, ev)
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
 			Title: fmt.Sprintf("%s %s", word, strings.ToLower(m.kind)), Evidence: ev})
 	}
@@ -159,6 +193,8 @@ func ScanFile(imagePath, real string) []model.Finding {
 		}
 		ev := pyjson.O("offset", loc[0], "encrypted", encrypted)
 		setHash(bytes.TrimSpace(data[loc[0]:end]), ev)
+		info, ok := cryptocheck.DescribePuTTY(data[loc[0]:end])
+		setStrength(imagePath, info, ok, ev)
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
 			Title: word + " PuTTY private key", Evidence: ev})
 	}
