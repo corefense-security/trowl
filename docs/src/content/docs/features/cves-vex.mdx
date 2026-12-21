@@ -344,11 +344,9 @@ Yocto's `vex.bbclass` writes a VEX file for each image in cve-check's JSON forma
 trowl scan image.rootfs.ext4 --sbom image.spdx.tar.zst --vex image.rootfs.vex.json -o report
 ```
 
-The file has no SBOM IDs. Trowl links each entry to the SBOM recipe with the same name (`PN`) and version (`PV`). Only recipes match, not binary packages with the same name. `vex.bbclass` writes the version with its epoch, such as `1_6.5`, and Trowl drops the epoch before the lookup.
+The file has no SBOM IDs. Trowl links each entry to the SBOM recipe with the same name and version. If none of its recipes is in the SBOM, the scan stops. A CycloneDX SBOM has no recipes and can't take this file.
 
-If none of the file's recipes is in the SBOM, the scan stops. A CycloneDX SBOM has no recipes and can't take this file.
-
-Statuses map the way Yocto maps them into its own SPDX 3.0 VEX, and the two files agree:
+Statuses map the same way Yocto maps them into its own SPDX 3.0 VEX:
 
 | `.vex.json` status | Trowl status |
 | --- | --- |
@@ -356,9 +354,7 @@ Statuses map the way Yocto maps them into its own SPDX 3.0 VEX, and the two file
 | `Ignored` | Not affected |
 | `Unpatched` | Affected |
 
-`Unpatched` also covers CVEs Yocto marks `vulnerable-investigating`. An `Ignored` entry with the detail `not-applicable-config` or `not-applicable-platform` gets the justification `vulnerable_code_not_present`. Other `Ignored` entries keep their reason as the impact statement. The detail and description become the status notes, such as `fixed-version: Fixed in 1.36.0`.
-
-Entries whose ID doesn't start with `CVE-` are skipped. Any status other than the three above stops the scan. When two entries cover the same CVE on a recipe, the later one wins. In `openvex.json`, Trowl names the recipe by its SBOM PURL or CPE.
+Yocto's reason for each status, such as `fixed-version` or `not-applicable-config`, is kept in the status notes.
 
 ### Precedence
 
