@@ -224,6 +224,9 @@ export interface CryptoKey {
   label: string;
   grade: CryptoGrade;
   rule: string | null;
+  /** The guidance behind the grade, such as "NIST SP 800-131A", and where it is published. Absent in older reports. */
+  ref?: string | null;
+  ref_url?: string | null;
   why: string | null;
   note: string | null;
   /** RSA, DSA, DH, Elgamal, GOST and elliptic curve keys fall to a large quantum computer. An attribute, not a finding. */

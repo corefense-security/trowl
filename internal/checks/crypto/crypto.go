@@ -401,6 +401,8 @@ func (k *key) evidence(g Grade) *pyjson.Obj {
 	}
 	ev.Set("grade", g.Level)
 	ev.Set("rule", orNil(g.Rule))
+	ev.Set("ref", orNil(g.Ref))
+	ev.Set("ref_url", orNil(g.URL))
 	ev.Set("test_material", k.testMaterial())
 	ev.Set("approximate", k.signer != nil && k.signer.Approximate)
 	return ev
@@ -461,7 +463,8 @@ func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 	}
 	row := pyjson.O("id", k.id, "kind", k.kind(), "kinds", anyList(kinds), "alg", k.alg,
 		"bits", orNil(k.bits), "curve", orNil(k.curve), "label", k.label(),
-		"grade", g.Level, "rule", orNil(g.Rule), "why", orNil(g.Why), "note", orNil(g.Note),
+		"grade", g.Level, "rule", orNil(g.Rule), "ref", orNil(g.Ref), "ref_url", orNil(g.URL),
+		"why", orNil(g.Why), "note", orNil(g.Note),
 		"quantum_vulnerable", QuantumVulnerable(k.alg), "quantum_safe", QuantumSafe(k.alg), "spki_sha256", orNil(k.spki),
 		"paths", anyList(sortedKeys(k.paths)), "found_in", k.foundIn(), "private_key", k.kinds[KindPrivate], "encrypted", k.encrypted,
 		"secret_sha256", anyList(sortedKeys(k.secrets)), "test_material", k.testMaterial(),

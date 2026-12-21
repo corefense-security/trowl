@@ -6,6 +6,7 @@
 #   max_bits  largest key size the rule covers
 #   digest    for signature rules, the hash the signature was made with
 #   grade     broken | flagged | ok
+#   ref       the guidance behind the grade, and url where it is published
 #
 # A key whose algorithm or size couldn't be read (an encrypted PKCS#8 key, say) is graded
 # "unknown" before any rule is tried.
@@ -17,29 +18,34 @@ keys:
     grade: broken
     why: RSA keys under 2048 bits are within reach of factoring
     ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: dsa
     alg: [DSA]
     grade: broken
     why: DSA was withdrawn from FIPS 186-5 and OpenSSH no longer accepts it
     ref: FIPS 186-5
+    url: https://csrc.nist.gov/pubs/fips/186-5/final
   - id: ec-under-224
     alg: [EC]
     max_bits: 223
     grade: broken
     why: Elliptic curves under 224 bits give less than 112 bits of security
     ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: dh-under-2048
     alg: [DH]
     max_bits: 2047
     grade: broken
     why: Diffie-Hellman groups under 2048 bits are within reach of precomputation (Logjam)
     ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
   - id: elgamal-under-2048
     alg: [Elgamal]
     max_bits: 2047
     grade: broken
     why: Elgamal keys under 2048 bits are within reach of discrete-log attacks
     ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
 
   - id: nsa-2026-12
     alg: [RSA, DH]
@@ -78,22 +84,31 @@ keys:
   # Composite ML-DSA (ML-DSA-65+ECDSA-P-384 and the like) is named from its ML-DSA half,
   # it lands here too: it holds while either half does.
   - id: pq-signature
-    alg: ["ML-DSA-*", "SLH-DSA-*", "HashML-DSA-*", "HashSLH-DSA-*"]
+    alg: ["ML-DSA-*", "HashML-DSA-*"]
     grade: ok
-    ref: FIPS 204, FIPS 205
+    ref: FIPS 204
+    url: https://csrc.nist.gov/pubs/fips/204/final
+  - id: pq-signature
+    alg: ["SLH-DSA-*", "HashSLH-DSA-*"]
+    grade: ok
+    ref: FIPS 205
+    url: https://csrc.nist.gov/pubs/fips/205/final
   - id: pq-kem
     alg: ["ML-KEM-*"]
     grade: ok
     ref: FIPS 203
+    url: https://csrc.nist.gov/pubs/fips/203/final
   - id: stateful-hash
     alg: [LMS, XMSS, "XMSS^MT"]
     grade: ok
     ref: NIST SP 800-208
+    url: https://csrc.nist.gov/pubs/sp/800/208/final
   - id: pre-standard
     alg: ["Falcon-*", "MAYO-*", CROSS, UOV, SNOVA, FAEST, SDitH, SQIsign, MQOM, QR-UOV, "P-384+ML-KEM-1024"]
     grade: flagged
     why: built to resist quantum computers, but not a NIST standard yet, and its encoding may still change
     ref: oqs-provider
+    url: https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md
 
   # Anything left (P-224, Ed448, X25519, brainpool 384 and 512, ...) works today but isn't on
   # the CNSA list either.
@@ -113,8 +128,10 @@ signatures:
     grade: broken
     why: MD5 signatures can be forged with chosen-prefix collisions
     ref: RFC 6151
+    url: https://www.rfc-editor.org/rfc/rfc6151
   - id: sha1-signature
     digest: [sha1]
     grade: broken
     why: SHA-1 signatures can be forged with chosen-prefix collisions
     ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final

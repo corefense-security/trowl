@@ -625,3 +625,24 @@ func TestHeadline(t *testing.T) {
 		t.Errorf("Headline = %q", got)
 	}
 }
+
+// A grade names the guidance behind it, with a link where the policy has one.
+func TestGradeRefs(t *testing.T) {
+	for _, tc := range []struct {
+		alg, curve string
+		bits       int
+		ref, url   string
+	}{
+		{"RSA", "", 1024, "NIST SP 800-131A", "https://csrc.nist.gov/pubs/sp/800/131/a/r2/final"},
+		{"ML-DSA-87", "", 0, "FIPS 204", "https://csrc.nist.gov/pubs/fips/204/final"},
+		{"SLH-DSA-SHA2-128s", "", 0, "FIPS 205", "https://csrc.nist.gov/pubs/fips/205/final"},
+		{"EC", "P-256", 256, "NSA advisory 2026-12-02", ""},
+	} {
+		if g := GradeKey(tc.alg, tc.bits, tc.curve); g.Ref != tc.ref || g.URL != tc.url {
+			t.Errorf("%s %s: ref %q url %q, want %q %q", tc.alg, tc.curve, g.Ref, g.URL, tc.ref, tc.url)
+		}
+	}
+	if g, _ := GradeDigest("md5"); g.URL != "https://www.rfc-editor.org/rfc/rfc6151" {
+		t.Errorf("md5 signature url = %q", g.URL)
+	}
+}

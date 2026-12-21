@@ -21,6 +21,7 @@ type rule struct {
 	Why     string   `yaml:"why"`
 	Note    string   `yaml:"note"`
 	Ref     string   `yaml:"ref"`
+	URL     string   `yaml:"url"`
 }
 
 type policyFile struct {
@@ -48,9 +49,9 @@ const (
 
 var rank = map[string]int{Broken: 0, Flagged: 1, Unknown: 2, OK: 3}
 
-// Grade is a policy verdict and the rule behind it.
+// Grade is a policy verdict, the rule behind it, and the guidance that rule follows.
 type Grade struct {
-	Level, Rule, Why, Note string
+	Level, Rule, Why, Note, Ref, URL string
 }
 
 // Worse returns whichever grade is the more serious.
@@ -70,7 +71,9 @@ func anyMatch(patterns []string, s string) bool {
 	return false
 }
 
-func verdict(r rule) Grade { return Grade{Level: r.Grade, Rule: r.ID, Why: r.Why, Note: r.Note} }
+func verdict(r rule) Grade {
+	return Grade{Level: r.Grade, Rule: r.ID, Why: r.Why, Note: r.Note, Ref: r.Ref, URL: r.URL}
+}
 
 // GradeKey grades a key by algorithm, size and curve.
 func GradeKey(alg string, bits int, curveName string) Grade {

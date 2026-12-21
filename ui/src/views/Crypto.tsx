@@ -68,7 +68,8 @@ function CertDetails({ c, weakSig }: { c: Cert; weakSig?: Finding }) {
       <span>Subject</span><span>{c.subject || <span className="muted">–</span>}</span>
       <span>Issuer</span><span>{c.self_signed ? <span className="muted">self-signed</span> : c.issuer || <span className="muted">–</span>}</span>
       <span>Signature</span><span>{c.sig_alg}{c.sig_hash && ` with ${c.sig_hash.toUpperCase()}`}
-        {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" /></span>}
+        {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" />
+          <GradeRef name={(weakSig.evidence as { ref?: string }).ref} url={(weakSig.evidence as { ref_url?: string }).ref_url} /></span>}
         {c.self_signed && <span className="muted"> · not graded, self-signed</span>}</span>
       <span>CA</span><span>{c.is_ca ? "Yes" : "No"}</span>
       <span>Expires</span><span><Expiry c={c} /></span>
@@ -86,6 +87,15 @@ function GradeLabel({ g, note }: { g: CryptoGrade; note?: string | null }) {
       {note && <span className="muted">· {note}</span>}
     </span>
   );
+}
+
+/** The guidance a grade follows, as a chip linking to it when the policy names where it is published. */
+function GradeRef({ name, url }: { name?: string | null; url?: string | null }) {
+  if (!name) return null;
+  const title = `The grade follows ${name}`;
+  return url
+    ? <a className="chip cr-ref" href={url} target="_blank" rel="noreferrer" title={title}>{name} ↗</a>
+    : <span className="chip cr-ref" title={title}>{name}</span>;
 }
 
 /** The size column. A curve says more than its bit count; post-quantum names carry their own. */
@@ -444,7 +454,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
 
         <h4>Details</h4>
         <div className="kv">
-          <span>Grade</span><span><GradeLabel g={k.grade} note={k.note} />{k.rule && <span className="muted"> ({k.rule})</span>}</span>
+          <span>Grade</span><span><GradeLabel g={k.grade} note={k.note} />{k.rule && <span className="muted"> ({k.rule})</span>}<GradeRef name={k.ref} url={k.ref_url} /></span>
           {k.why && <><span>Why</span><span>{k.why}</span></>}
           {k.known_test_key && <><span>Known test key</span><span>{k.known_test_key}, published with the library's source</span></>}
           <span>Algorithm</span><span>{k.alg}<Spec k={k} /></span>
@@ -532,7 +542,6 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const [kind, setKind] = useState("all");
   // Secrets: private keys and the other secrets. All: every key and certificate.
   const [scope, setScope] = useState<"secrets" | "all">("secrets");
-  const [tests, setTests] = useState(true);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<CryptoKey | null>(null);
   const [secret, setSecret] = useState<Finding | null>(null);
@@ -565,13 +574,13 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   // Trust store members fold under their bundle, a CA bundle reads as one row until opened.
   const items = useMemo(() => {
     const match = (k: CryptoKey) => inScope(k) && (grade === "all" || k.grade === grade) && (kind === "all" || k.kind === kind) &&
-      (tests || !k.test_material) && (!qsafe || quantumSafe(k)) &&
+      (!qsafe || quantumSafe(k)) &&
       (!needle || k.label.toLowerCase().includes(needle) || k.alg.toLowerCase().includes(needle) ||
         k.paths.some((p) => p.toLowerCase().includes(needle)) || !!k.certificate?.subject.toLowerCase().includes(needle) ||
         !!k.signer?.toLowerCase().includes(needle));
     // A secret's grade is its key's, when it carries one, a grade filter keeps those.
     const matchSecret = (f: Finding) => !qsafe && (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
-      (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
+      (kind === "all" || kind === "secret") &&
       (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
     // What the image itself carries comes first, its secrets before the keys that aren't.
     // Test material, keys in test directories and libraries' own test keys alike, goes last,
@@ -589,8 +598,8 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     }
     out.push(...rows(true, true), ...rows(true, false), ...others.filter(isTest));
     return out;
-  }, [keys, standalone, loose, inv, needle, grade, kind, tests, qsafe, open, scope, privAt]);
-  const page = usePage(items, `${needle}|${grade}|${kind}|${tests}|${qsafe}|${scope}`, true); // fixed at 10 rows, pager always shown
+  }, [keys, standalone, loose, inv, needle, grade, kind, qsafe, open, scope, privAt]);
+  const page = usePage(items, `${needle}|${grade}|${kind}|${qsafe}|${scope}`, true); // fixed at 10 rows, pager always shown
 
   const pool = keys.filter(inScope);
   const count = (f: (k: CryptoKey) => boolean) => pool.filter(f).length;
@@ -601,7 +610,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
       n: count((k) => k.grade === g) + loose.filter((f) => (f.evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
   const kindOpts = [{ value: "all", label: "All", n: total },
     ...(Object.keys(KIND) as CryptoKind[]).map((x) => ({ value: x, label: KIND[x], n: count((k) => k.kind === x) })).filter((o) => o.n > 0),
-    ...(loose.length ? [{ value: "secret", label: "Other secret", n: loose.length }] : [])];
+    ...(loose.length ? [{ value: "secret", label: "Others", n: loose.length }] : [])];
   const toggle = (sha: string) => setOpen((o) => { const n = new Set(o); if (n.has(sha)) n.delete(sha); else n.add(sha); return n; });
   // Distinct keys and secrets: a root in two trust stores counts once, as it does in the total.
   const shown = useMemo(() => {
@@ -617,7 +626,6 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   // An open trust store can run past a page. Its later pages start with a reminder of whose members they are.
   const lead = page.rows[0];
   const continued = lead?.t === "key" ? lead.store : undefined;
-  const anyTest = (inv?.summary.test_material ?? 0) > 0 || loose.some((f) => (f.evidence as SecretEv).test_material);
 
   return (
     <div className="grid">
@@ -643,7 +651,6 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
           <SearchBox value={q} onChange={setQ} placeholder="Path, algorithm, subject or signer" />
           <Dropdown label="Grade" value={grade} options={gradeOpts} onChange={setGrade} />
           <Dropdown label="Kind" value={kind} options={kindOpts} onChange={setKind} />
-          {anyTest && <Switch label="Test material" on={tests} onChange={setTests} title="Show findings that only sit in test, tests or testdata directories, and libraries' own test keys" />}
           {inv && <Switch label="Quantum safe" on={qsafe} onChange={setQsafe} title="Only keys built to resist a quantum computer: ML-DSA, SLH-DSA, ML-KEM and their composite forms, LMS, XMSS, and pre-standard schemes such as Falcon" />}
           <span className="spacer" />
           <span className="muted num" title="Keys and secrets; a trust store counts its certificates">{shown.toLocaleString()} of {total.toLocaleString()}</span>
