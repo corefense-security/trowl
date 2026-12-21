@@ -321,22 +321,52 @@ function Forms({ k, p }: { k: CryptoKey; p: string }) {
   return <>{(k.found_in?.find((x) => x.path === p)?.forms ?? []).map((x) => <span key={x} className="chip">{x}</span>)}</>;
 }
 
+type Copy = NonNullable<CryptoKey["embedded"]>[number];
+
+/** One copy of the key inside a binary: where it sits and the hash of its bytes there. */
+function EmbedCopy({ e, path = true }: { e: Copy; path?: boolean }) {
+  return (
+    <div className="kv cr-embed">
+      {path && <><span>Binary</span><code className="vs">{e.path}</code></>}
+      <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
+      {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
+      <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
+      <span>SHA-256</span><code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>
+    </div>
+  );
+}
+
+/** One place the key also turns up. A binary opens to its copies, anything else has nothing more to show. */
+function FoundCard({ p, k, hash }: { p: string; k: CryptoKey; hash?: string }) {
+  const [open, setOpen] = useState(false);
+  const copies = (k.embedded ?? []).filter((e) => e.path === p);
+  const more = copies.length > 0;
+  const toggle = more ? { role: "button", tabIndex: 0, "aria-expanded": open, onClick: () => setOpen(!open),
+    onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setOpen(!open); } } } : {};
+  return (
+    <div className={`comp cr-found ${more ? "clickable" : ""}`} {...toggle}>
+      {more && <ChevronRight size={14} className={`cr-chev ${open ? "down" : ""}`} />}
+      <code>{p}</code>
+      <span className="cr-forms"><Forms k={k} p={p} /></span>
+      {hash && <code className="muted cr-hash" title={`SHA-256 of the key there: ${hash}`}>{hash.slice(0, 12)}…</code>}
+      {open && (
+        <div className="cr-more" onClick={(e) => e.stopPropagation()}>
+          {copies.map((e) => <EmbedCopy key={e.offset} e={e} path={false} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The paths a key turns up at besides the one the sheet details, each named by what holds the
  *  key there, with the hash of the secret found there. */
 function AlsoFound({ paths, k, linked }: { paths: string[]; k: CryptoKey; linked: Finding[] }) {
   const page = usePaged(paths);
   return (<>
     <h4>Also found in <span className="num">({paths.length.toLocaleString()})</span></h4>
-    {page.rows.map((p) => {
-      const h = (linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256;
-      return (
-        <div className="comp cr-found" key={p}>
-          <code>{p}</code>
-          <span className="cr-forms"><Forms k={k} p={p} /></span>
-          {h && <code className="muted cr-hash" title={`SHA-256 of the key there: ${h}`}>{h.slice(0, 12)}…</code>}
-        </div>
-      );
-    })}
+    {page.rows.map((p) => (
+      <FoundCard key={p} p={p} k={k} hash={(linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256} />
+    ))}
     {page.more}
   </>);
 }
@@ -348,10 +378,11 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
   const c = k.certificate;
   const linked = secrets.filter((f) => keyOf(f, byId, keys)?.id === k.id);
   const modules = k.kind === "module-signer";
-  // The sheet details one copy: every binary it is compiled into, else its first path. The rest are listed after.
-  const bins = new Set((k.embedded ?? []).map((e) => e.path));
-  const primary = modules || bins.size ? undefined : k.paths[0];
-  const also = modules ? [] : k.paths.filter((p) => !bins.has(p) && p !== primary);
+  // The sheet details one place: the first binary it is compiled into, else its first path. The rest are listed after.
+  const bin = k.embedded?.length ? ordered(k)[0] : undefined;
+  const copies = (k.embedded ?? []).filter((e) => e.path === bin);
+  const primary = modules || bin ? undefined : k.paths[0];
+  const also = modules ? [] : k.paths.filter((p) => p !== bin && p !== primary);
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
@@ -385,17 +416,9 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
           </div>
         </>)}
 
-        {!!k.embedded?.length && (<>
-          <h4>Embedded in <span className="num">({k.embedded.length})</span></h4>
-          {k.embedded.map((e) => (
-            <div className="kv cr-embed" key={`${e.path}@${e.offset}`}>
-              <span>Binary</span><code className="vs">{e.path}</code>
-              <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
-              {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
-              <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
-              <span>SHA-256</span><code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>
-            </div>
-          ))}
+        {copies.length > 0 && (<>
+          <h4>Embedded in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
+          {copies.map((e) => <EmbedCopy key={e.offset} e={e} />)}
         </>)}
 
         {c && (<>
