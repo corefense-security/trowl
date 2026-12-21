@@ -402,12 +402,12 @@ function FoundCard({ p, k, hash, weakSig }: { p: string; k: CryptoKey; hash?: st
   );
 }
 
-/** The paths a key turns up at besides the one the sheet details, each named by what holds the
- *  key there, with the hash of the secret found there. */
-function AlsoFound({ paths, k, linked, weakSig }: { paths: string[]; k: CryptoKey; linked: Finding[]; weakSig?: Finding }) {
+/** Paths a key turns up at besides the one the sheet details, each named by what holds the key
+ *  there, with the hash of the secret found there. */
+function AlsoFound({ title, paths, k, linked, weakSig }: { title: string; paths: string[]; k: CryptoKey; linked: Finding[]; weakSig?: Finding }) {
   const page = usePaged(paths);
   return (<>
-    <h4>Also found in <span className="num">({paths.length.toLocaleString()})</span></h4>
+    <h4>{title} <span className="num">({paths.length.toLocaleString()})</span></h4>
     {page.rows.map((p) => (
       <FoundCard key={p} p={p} k={k} weakSig={weakSig} hash={(linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256} />
     ))}
@@ -415,8 +415,8 @@ function AlsoFound({ paths, k, linked, weakSig }: { paths: string[]; k: CryptoKe
   </>);
 }
 
-function KeySheet({ k, order, only, secrets, byId, keys, weakSig, onClose }: {
-  k: CryptoKey; order: string[]; only?: string[]; secrets: Finding[]; byId: Map<string, CryptoKey>; keys: CryptoKey[];
+function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
+  k: CryptoKey; order: string[]; priv?: string[]; secrets: Finding[]; byId: Map<string, CryptoKey>; keys: CryptoKey[];
   weakSig?: Finding; onClose: () => void;
 }) {
   useEscape(onClose);
@@ -427,11 +427,13 @@ function KeySheet({ k, order, only, secrets, byId, keys, weakSig, onClose }: {
   const first = modules ? undefined : order[0];
   const copies = (k.embedded ?? []).filter((e) => e.path === first);
   const primary = copies.length ? undefined : first;
-  // Given only, the places its private key sits, the rest aren't listed.
-  const also = modules ? [] : (only?.length ? k.paths.filter((p) => only.includes(p)) : k.paths).filter((p) => p !== first);
-  // The certificate opens from its file's card when that is listed, else it gets its own section,
-  // unless its file is one only leaves out.
-  const certOwn = c && !(c.path && also.includes(c.path)) && !(only?.length && c.path && c.path !== first) ? c : null;
+  const also = modules ? [] : k.paths.filter((p) => p !== first);
+  // A secret's other places split in two: where its private key sits, and where only its public
+  // half does. Rotating the key means changing both.
+  const privAlso = priv?.length ? also.filter((p) => priv.includes(p)) : [];
+  const pubAlso = priv?.length ? also.filter((p) => !priv.includes(p)) : also;
+  // The certificate opens from its file's card when that is listed, else it gets its own section.
+  const certOwn = c && !(c.path && also.includes(c.path)) ? c : null;
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
@@ -485,7 +487,8 @@ function KeySheet({ k, order, only, secrets, byId, keys, weakSig, onClose }: {
           </div>
         </>)}
 
-        {also.length > 0 && <AlsoFound paths={also} k={k} linked={linked} weakSig={weakSig} />}
+        {privAlso.length > 0 && <AlsoFound title="Private key also in" paths={privAlso} k={k} linked={linked} weakSig={weakSig} />}
+        {pubAlso.length > 0 && <AlsoFound title={priv?.length ? "Public key in" : "Also found in"} paths={pubAlso} k={k} linked={linked} weakSig={weakSig} />}
         {modules && k.paths.length > 0 && <ModuleList k={k} />}
       </aside>
     </div>
@@ -696,7 +699,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
         </div>
         {items.length > 0 && page.pager}
       </div>
-      {sheet && <KeySheet k={sheet} order={order(sheet)} only={scope === "secrets" ? privAt.get(sheet.id) : undefined} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
+      {sheet && <KeySheet k={sheet} order={order(sheet)} priv={privAt.get(sheet.id)} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
       {secret && <SecretSheet f={secret} onClose={() => setSecret(null)} />}
     </div>
   );
