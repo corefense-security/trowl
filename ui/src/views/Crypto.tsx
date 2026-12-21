@@ -362,8 +362,7 @@ type Copy = NonNullable<CryptoKey["embedded"]>[number];
 function EmbedCopy({ e, k, f, path = true }: { e: Copy; k: CryptoKey; f?: Finding; path?: boolean }) {
   return (
     <div className="kv cr-embed">
-      {path && <><span>Binary</span><span className="cr-forms"><code className="vs">{e.path}</code><Forms k={k} p={e.path} f={f} skip={["Binary", "Library"]} /></span></>}
-      {!path && e.kind && <><span>Holds</span><span>{e.kind === "private-key" ? "Private key" : `${KIND[e.kind]} only`}</span></>}
+      {path && <><span>Binary</span><span className="cr-forms"><code className="vs">{e.path}</code><Forms k={k} p={e.path} f={f} skip={["Binary", "Library"]} /><CopyChips copies={[e]} /></span></>}
       <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
       {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
       <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
@@ -371,6 +370,22 @@ function EmbedCopy({ e, k, f, path = true }: { e: Copy; k: CryptoKey; f?: Findin
         ? <span className="muted" title="This copy is the public key's SPKI itself">Same as SPKI SHA-256</span>
         : <code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>}
     </div>
+  );
+}
+
+/** What a binary's copies are, as chips such as "DER public key". */
+function CopyChips({ copies }: { copies: Copy[] }) {
+  const names = [...new Set(copies.map((e) => e.kind ? `${e.format} ${KIND[e.kind].toLowerCase()}` : e.format))];
+  return <>{names.map((x) => <span key={x} className="chip">{x}</span>)}</>;
+}
+
+/** "Expired 12 days ago" or "30 days left", with its warning, for a certificate that needs one. */
+function ExpiryLine({ c }: { c: Cert }) {
+  const d = c.days_left;
+  if (d == null || (d >= 0 && !c.expiring)) return null;
+  return (
+    <span className="cr-hash st"><ExpiryWarn c={c} />
+      {d < 0 ? `Expired ${-d} day${d === -1 ? "" : "s"} ago` : `Expires in ${d} day${d === 1 ? "" : "s"}`}</span>
   );
 }
 
@@ -388,7 +403,8 @@ function FoundCard({ p, k, f, weakSig }: { p: string; k: CryptoKey; f?: Finding;
     <div className={`comp cr-found ${more ? "clickable" : ""}`} {...toggle}>
       {more && <ChevronRight size={14} className={`cr-chev ${open ? "down" : ""}`} />}
       <code>{p}</code>
-      <span className="cr-forms">{cert && <ExpiryWarn c={cert} />}<Forms k={k} p={p} f={f} /></span>
+      <span className="cr-forms"><Forms k={k} p={p} f={f} />{copies.length > 0 && <CopyChips copies={copies} />}</span>
+      {cert && <ExpiryLine c={cert} />}
       {hash && <code className="muted cr-hash" title={`SHA-256 of the key there: ${hash}`}>{hash.slice(0, 12)}…</code>}
       {open && (
         <div className="cr-more" onClick={(e) => e.stopPropagation()}>
