@@ -643,6 +643,7 @@ code.cmd { color: var(--accent); background: var(--accent-soft); padding: 0 4px;
 .cr-flags { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
 .cr-q.safe { color: var(--good); box-shadow: inset 0 0 0 1px var(--good); }
 .cr-q.unsafe { color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical); }
+.cr-q.test { color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); }
 .cr-found { flex-wrap: wrap; gap: 6px; }
 .cr-found > code:first-of-type { flex: 1 1 auto; min-width: 0; word-break: break-all; }
 .cr-forms { display: flex; flex-wrap: wrap; gap: 4px; }

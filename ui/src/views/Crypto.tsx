@@ -107,12 +107,15 @@ function size(k: Pick<CryptoKey, "bits" | "curve" | "approximate">) {
 /** Post-quantum or stateful hash-based, and graded ok. A key whose algorithm can't be read is never safe. */
 const quantumSafe = (k: CryptoKey) => k.quantum_safe ?? (!k.quantum_vulnerable && k.grade === "ok");
 
-/** Whether a large quantum computer breaks the key, as a colored badge under the sheet's heading. A flagged key gets none. */
-function QuantumBadge({ k }: { k: CryptoKey }) {
-  if (k.grade === "flagged") return null;
-  if (quantumSafe(k)) return <div className="cr-flags"><span className="chip cr-q safe" title="Not broken by a large quantum computer">Quantum-safe</span></div>;
-  if (k.quantum_vulnerable) return <div className="cr-flags"><span className="chip cr-q unsafe" title="Broken by a large quantum computer">Quantum-unsafe</span></div>;
-  return null;
+/** Badges under the sheet's heading: whether a large quantum computer breaks the key, none for
+ *  a flagged key, and whether it is test material. */
+function Badges({ k }: { k: CryptoKey }) {
+  const q = k.grade === "flagged" ? null : quantumSafe(k)
+    ? <span className="chip cr-q safe" title="Not broken by a large quantum computer">Quantum-safe</span>
+    : k.quantum_vulnerable ? <span className="chip cr-q unsafe" title="Broken by a large quantum computer">Quantum-unsafe</span> : null;
+  const test = k.known_test_key ? `${k.known_test_key} test key, published with the library's source` : k.test_material ? TEST_NOTE : "";
+  if (!q && !test) return null;
+  return <div className="cr-flags">{q}{test && <span className="chip cr-q test" title={test}>Test</span>}</div>;
 }
 
 /** A key's paths, where its private key sits first, a binary among those first: a copy there is
@@ -345,17 +348,21 @@ function ModuleList({ k }: { k: CryptoKey }) {
 }
 
 /** What holds the key at a path, as chips. Older reports don't say. */
-function Forms({ k, p }: { k: CryptoKey; p: string }) {
-  return <>{(k.found_in?.find((x) => x.path === p)?.forms ?? []).map((x) => <span key={x} className="chip">{x}</span>)}</>;
+function Forms({ k, p, f, skip }: { k: CryptoKey; p: string; f?: Finding; skip?: string[] }) {
+  const forms = k.found_in?.find((x) => x.path === p)?.forms ?? [];
+  const tags: [string, string][] = forms.filter((x) => !skip?.includes(x)).map((x) => [x, ""]);
+  if ((f?.evidence as { encrypted?: boolean } | undefined)?.encrypted) tags.push(["Encrypted", "Protected by a passphrase or password"]);
+  if (k.security_key && forms.some((x) => x.startsWith("SSH"))) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
+  return <>{tags.map(([t, why]) => <span key={t} className="chip" title={why || undefined}>{t}</span>)}</>;
 }
 
 type Copy = NonNullable<CryptoKey["embedded"]>[number];
 
 /** One copy of the key inside a binary: what it is, where it sits and the hash of its bytes there. */
-function EmbedCopy({ e, k, path = true }: { e: Copy; k: CryptoKey; path?: boolean }) {
+function EmbedCopy({ e, k, f, path = true }: { e: Copy; k: CryptoKey; f?: Finding; path?: boolean }) {
   return (
     <div className="kv cr-embed">
-      {path && <><span>Binary</span><code className="vs">{e.path}</code></>}
+      {path && <><span>Binary</span><span className="cr-forms"><code className="vs">{e.path}</code><Forms k={k} p={e.path} f={f} skip={["Binary", "Library"]} /></span></>}
       {!path && e.kind && <><span>Holds</span><span>{e.kind === "private-key" ? "Private key" : `${KIND[e.kind]} only`}</span></>}
       <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
       {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
@@ -369,7 +376,8 @@ function EmbedCopy({ e, k, path = true }: { e: Copy; k: CryptoKey; path?: boolea
 
 /** One place the key also turns up. A binary opens to its copies, the certificate's file to the
  *  certificate. Anything else has nothing more to show. */
-function FoundCard({ p, k, hash, weakSig }: { p: string; k: CryptoKey; hash?: string; weakSig?: Finding }) {
+function FoundCard({ p, k, f, weakSig }: { p: string; k: CryptoKey; f?: Finding; weakSig?: Finding }) {
+  const hash = (f?.evidence as SecretEv | undefined)?.sha256;
   const [open, setOpen] = useState(false);
   const copies = (k.embedded ?? []).filter((e) => e.path === p);
   const cert = k.certificate?.path === p ? k.certificate : null;
@@ -380,7 +388,7 @@ function FoundCard({ p, k, hash, weakSig }: { p: string; k: CryptoKey; hash?: st
     <div className={`comp cr-found ${more ? "clickable" : ""}`} {...toggle}>
       {more && <ChevronRight size={14} className={`cr-chev ${open ? "down" : ""}`} />}
       <code>{p}</code>
-      <span className="cr-forms">{cert && <ExpiryWarn c={cert} />}<Forms k={k} p={p} /></span>
+      <span className="cr-forms">{cert && <ExpiryWarn c={cert} />}<Forms k={k} p={p} f={f} /></span>
       {hash && <code className="muted cr-hash" title={`SHA-256 of the key there: ${hash}`}>{hash.slice(0, 12)}…</code>}
       {open && (
         <div className="cr-more" onClick={(e) => e.stopPropagation()}>
@@ -399,7 +407,7 @@ function AlsoFound({ title, paths, k, linked, weakSig }: { title: string; paths:
   return (<>
     <h4>{title} <span className="num">({paths.length.toLocaleString()})</span></h4>
     {page.rows.map((p) => (
-      <FoundCard key={p} p={p} k={k} weakSig={weakSig} hash={(linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256} />
+      <FoundCard key={p} p={p} k={k} weakSig={weakSig} f={linked.find((f) => f.path === p)} />
     ))}
     {page.more}
   </>);
@@ -434,7 +442,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
         <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
         <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{KIND[k.kind]}</div>
         <h3><code style={{ fontSize: 15 }}>{k.label}</code></h3>
-        <QuantumBadge k={k} />
+        <Badges k={k} />
 
         <h4>Details</h4>
         <div className="kv">
@@ -459,10 +467,10 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
 
         {(copies.length > 0 || primary) && (<>
           <h4>{holdsPrivate ? "Private key" : "Public key"} found in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
-          {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} />)}
+          {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} f={linked.find((f) => f.path === e.path)} />)}
           {primary && (
             <div className="kv">
-              <span>{isCert ? "Certificate" : "File"}</span><span className="cr-forms"><code className="vs">{primary}</code><Forms k={k} p={primary} /></span>
+              <span>{isCert ? "Certificate" : "File"}</span><span className="cr-forms"><code className="vs">{primary}</code><Forms k={k} p={primary} f={linked.find((f) => f.path === primary)} /></span>
             </div>
           )}
         </>)}
