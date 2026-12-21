@@ -305,6 +305,9 @@ func TestFoundIn(t *testing.T) {
 	writeFile(t, root, "etc/app/service-account.json", account)
 	writeFile(t, root, "etc/app/other.json", other)
 	writeFile(t, root, "etc/der/ec.pub.der", pub)
+	writeFile(t, root, "usr/bin/verifier", elfOf(3, pub))
+	cert, _ := certDER(t, "device", &k.PublicKey, k, nil, false, x509.ECDSAWithSHA256)
+	writeFile(t, root, "etc/ssl/certs/device.pem", pemOf("CERTIFICATE", cert))
 
 	_, inv := collect(t, root)
 	row := rowFor(inv, "/usr/bin/fwupdate")
@@ -316,6 +319,8 @@ func TestFoundIn(t *testing.T) {
 		"/etc/app/service-account.json": "Service account",
 		"/etc/der/ec.pub.der":           "DER public key",
 		"/etc/keys/ec.key":              "PEM private key",
+		"/etc/ssl/certs/device.pem":     "PEM certificate",
+		"/usr/bin/verifier":             "Binary",
 		"/usr/bin/fwupdate":             "Binary",
 		"/usr/lib/libfw.so.1":           "Library",
 	}
@@ -335,5 +340,19 @@ func TestFoundIn(t *testing.T) {
 	}
 	if !sort.StringsAreSorted(order) {
 		t.Errorf("found_in not by path: %v", order)
+	}
+	// Each binary copy says what it is: fwupdate and the library hold the private key, the
+	// verifier only the public key.
+	kinds := map[string]string{}
+	for _, e := range row.G("embedded").([]any) {
+		at := e.(*pyjson.Obj)
+		kinds[at.G("path").(string)] = at.G("kind").(string)
+	}
+	if want := map[string]string{"/usr/bin/fwupdate": KindPrivate, "/usr/lib/libfw.so.1": KindPrivate,
+		"/usr/bin/verifier": KindPublic}; !reflect.DeepEqual(kinds, want) {
+		t.Errorf("embedded kinds = %v, want %v", kinds, want)
+	}
+	if p := row.G("certificate").(*pyjson.Obj).G("path"); p != "/etc/ssl/certs/device.pem" {
+		t.Errorf("certificate path = %v", p)
 	}
 }

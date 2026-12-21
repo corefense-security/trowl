@@ -647,6 +647,7 @@ code.cmd { color: var(--accent); background: var(--accent-soft); padding: 0 4px;
 .cr-found .cr-hash { flex-basis: 100%; }
 .cr-found > .cr-chev { flex: none; }
 .cr-found.clickable { cursor: pointer; }
+.cr-warn { display: inline-flex; align-self: center; margin-right: 4px; }
 .cr-found.clickable:hover, .cr-found.clickable:focus-visible { background: var(--hover); }
 .cr-more { flex-basis: 100%; cursor: auto; margin-top: 4px; }
 .cr-spec { margin-left: 8px; white-space: nowrap; font-size: 11.5px; color: var(--muted); text-decoration: none; border-bottom: 1px dotted currentColor; }

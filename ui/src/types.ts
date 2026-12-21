@@ -239,6 +239,8 @@ export interface CryptoKey {
   /** Every copy of the key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
   embedded?: {
     path: string; offset: number; length: number; format: "PEM" | "DER" | "PKCS#12" | "JWK"; sha256: string;
+    /** What the copy is: the private key, a certificate or only the public key. Absent in older reports. */
+    kind?: CryptoKind;
     /** The ELF section holding it and the offset within that section. Null when the file has no section headers. */
     section?: string | null; section_offset?: number | null;
   }[];
@@ -259,6 +261,8 @@ export interface CryptoKey {
   certificate: {
     subject: string; issuer: string; sig_alg: string; sig_hash: string | null;
     self_signed: boolean; is_ca: boolean; not_after: string | null; sha256: string;
+    /** The file it was read from. Absent in older reports. */
+    path?: string;
     /** Days left on the scan date, negative once expired. Absent in older reports. */
     days_left?: number | null;
     /** Not expired, but within the policy's warning window. */

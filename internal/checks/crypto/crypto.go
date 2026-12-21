@@ -93,12 +93,12 @@ type key struct {
 	signer     *Signer
 }
 
-// copyAt is one copy of a key inside a binary: where it sits, in what form, and the hash of
-// its bytes there, it can be found and checked in the file.
+// copyAt is one copy of a key inside a binary: where it sits, in what form, what it is (the
+// private key, a certificate or only the public key), and the hash of its bytes there.
 type copyAt struct {
-	offset, length int64
-	format, sha256 string
-	where          Location
+	offset, length       int64
+	format, kind, sha256 string
+	where                Location
 }
 
 // bundle is a trust store file. Copies with the same contents count once.
@@ -157,13 +157,17 @@ func (c *Collector) Scan(imagePath, real string) {
 		c.record(imagePath, keys, sha, func(i int, id string) {
 			e := found[i]
 			copies := c.keys[id].embedded[imagePath]
-			// A keystore's certificate and private key share a row and an offset: one copy.
+			// A keystore's certificate and private key share a row and an offset: one copy, which
+			// holds the private key.
 			if n := len(copies); n > 0 && copies[n-1].offset == e.Offset {
+				if e.key.kind == KindPrivate {
+					copies[n-1].kind = KindPrivate
+				}
 				return
 			}
 			sum := sha256.Sum256(e.Raw)
 			c.keys[id].embedded[imagePath] = append(copies,
-				copyAt{e.Offset, e.End - e.Offset, e.Format, hex.EncodeToString(sum[:]), e.Where})
+				copyAt{e.Offset, e.End - e.Offset, e.Format, e.key.kind, hex.EncodeToString(sum[:]), e.Where})
 		})
 		return
 	}
@@ -430,7 +434,7 @@ func (k *key) embeddedIn() []any {
 	out := []any{}
 	for _, p := range sortedKeys(k.embedded) {
 		for _, c := range k.embedded[p] { // ScanELF returns them in file order
-			out = append(out, pyjson.O("path", p, "offset", c.offset, "length", c.length, "format", c.format, "sha256", c.sha256,
+			out = append(out, pyjson.O("path", p, "offset", c.offset, "length", c.length, "format", c.format, "kind", c.kind, "sha256", c.sha256,
 				"section", orNil(c.where.Section), "section_offset", sectionOffset(c.where)))
 		}
 	}
@@ -447,7 +451,7 @@ func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 		}
 		cert = pyjson.O("subject", k.cert.subject, "issuer", k.cert.issuer, "sig_alg", k.cert.sigAlg,
 			"sig_hash", orNil(k.cert.sigHash), "self_signed", k.cert.selfSigned, "is_ca", k.cert.isCA,
-			"not_after", orNil(k.cert.notAfter), "days_left", left, "expiring", expiring, "sha256", k.cert.fingerprint)
+			"not_after", orNil(k.cert.notAfter), "days_left", left, "expiring", expiring, "sha256", k.cert.fingerprint, "path", k.certPath)
 	}
 	kinds := []string{}
 	for _, kind := range kindOrder {

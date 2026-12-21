@@ -1,4 +1,4 @@
-import { ChevronRight, X } from "lucide-react";
+import { ChevronRight, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
 import { Card, Donut, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
@@ -32,18 +32,47 @@ function specFor(k: CryptoKey): { href: string; label: string } | null {
   return null;
 }
 
+type Cert = NonNullable<CryptoKey["certificate"]>;
+
+/** A warning triangle for a certificate that has expired or expires soon, else nothing. */
+function ExpiryWarn({ c }: { c: Cert }) {
+  const d = c.days_left;
+  if (d == null || (d >= 0 && !c.expiring)) return null;
+  const why = d < 0 ? `Expired on ${c.not_after}` : `Expires on ${c.not_after}, ${d} day${d === 1 ? "" : "s"} left`;
+  return (
+    <span className="cr-warn" title={why} role="img" aria-label={why}>
+      <TriangleAlert size={14} color={d < 0 ? "var(--critical)" : "var(--warning)"} />
+    </span>
+  );
+}
+
 /** "Expired 12 days ago" or "34 days left". */
-function Expiry({ c }: { c: NonNullable<CryptoKey["certificate"]> }) {
+function Expiry({ c }: { c: Cert }) {
   if (!c.not_after) return <span className="muted">–</span>;
   const d = c.days_left;
   if (d == null) return <>{c.not_after}</>;
-  const color = d < 0 ? "var(--critical)" : c.expiring ? "var(--warning)" : undefined;
   const note = d < 0 ? `expired ${-d} day${d === -1 ? "" : "s"} ago` : c.expiring ? `${d} day${d === 1 ? "" : "s"} left` : "";
   return (
     <span className="st">
-      {color && <i className="dot" style={{ background: color }} />}{c.not_after}
+      <ExpiryWarn c={c} />{c.not_after}
       {note && <span className="muted">· {note}</span>}
     </span>
+  );
+}
+
+/** The certificate a key was found in. */
+function CertDetails({ c, weakSig }: { c: Cert; weakSig?: Finding }) {
+  return (
+    <div className="kv">
+      <span>Subject</span><span>{c.subject || <span className="muted">–</span>}</span>
+      <span>Issuer</span><span>{c.self_signed ? <span className="muted">self-signed</span> : c.issuer || <span className="muted">–</span>}</span>
+      <span>Signature</span><span>{c.sig_alg}{c.sig_hash && ` with ${c.sig_hash.toUpperCase()}`}
+        {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" /></span>}
+        {c.self_signed && <span className="muted"> · not graded, self-signed</span>}</span>
+      <span>CA</span><span>{c.is_ca ? "Yes" : "No"}</span>
+      <span>Expires</span><span><Expiry c={c} /></span>
+      <span>SHA-256</span><code className="vs">{c.sha256}</code>
+    </div>
   );
 }
 
@@ -73,17 +102,19 @@ function Flags({ k }: { k: CryptoKey }) {
   const tags: [string, string][] = [];
   if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
     ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
-  if (k.embedded?.length) tags.push(["In binary", k.private_key
-    ? "Compiled into a binary, anyone with the firmware can extract it"
-    : "Compiled into a binary, replacing it takes a new build"]);
+  // Older reports don't say what each binary copy is. Those go by the row.
+  const inBinary = (k.embedded ?? []).map((e) => e.kind ?? (k.private_key ? "private-key" : k.kind));
+  if (inBinary.includes("private-key")) tags.push(["In binary", "The private key is compiled into a binary, anyone with the firmware can extract it"]);
+  else if (inBinary.length) tags.push([k.private_key ? "Public key in binary" : "In binary",
+    k.private_key ? "Only the public key is compiled into a binary, the private key ships as a file"
+      : "Compiled into a binary, replacing it takes a new build"]);
   if (k.keystore) tags.push([k.keystore, "Read out of a keystore"]);
   if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
   if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
   if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, it exposes nothing`]);
-  if (c?.days_left != null && c.days_left < 0) tags.push(["Expired", `Expired on ${c.not_after}`]);
-  else if (c?.expiring) tags.push(["Expires soon", `Expires on ${c.not_after}`]);
-  if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
-  if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
+  // A certificate's own traits, its expiry included, sit with the certificate unless the row is one.
+  if (k.kind === "certificate" && c?.is_ca) tags.push(["CA", "A certificate authority"]);
+  if (k.kind === "certificate" && c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
   if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not a NIST standard yet"]
     : ["Quantum-safe", "Not broken by a large quantum computer"]);
@@ -323,35 +354,41 @@ function Forms({ k, p }: { k: CryptoKey; p: string }) {
 
 type Copy = NonNullable<CryptoKey["embedded"]>[number];
 
-/** One copy of the key inside a binary: where it sits and the hash of its bytes there. */
-function EmbedCopy({ e, path = true }: { e: Copy; path?: boolean }) {
+/** One copy of the key inside a binary: what it is, where it sits and the hash of its bytes there. */
+function EmbedCopy({ e, k, path = true }: { e: Copy; k: CryptoKey; path?: boolean }) {
   return (
     <div className="kv cr-embed">
       {path && <><span>Binary</span><code className="vs">{e.path}</code></>}
+      {e.kind && <><span>Holds</span><span>{e.kind === "private-key" ? "Private key" : `${KIND[e.kind]} only`}</span></>}
       <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
       {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
       <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
-      <span>SHA-256</span><code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>
+      <span>Copy SHA-256</span>{e.sha256 === k.spki_sha256
+        ? <span className="muted" title="This copy is the public key's SPKI itself">Same as SPKI SHA-256</span>
+        : <code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>}
     </div>
   );
 }
 
-/** One place the key also turns up. A binary opens to its copies, anything else has nothing more to show. */
-function FoundCard({ p, k, hash }: { p: string; k: CryptoKey; hash?: string }) {
+/** One place the key also turns up. A binary opens to its copies, the certificate's file to the
+ *  certificate. Anything else has nothing more to show. */
+function FoundCard({ p, k, hash, weakSig }: { p: string; k: CryptoKey; hash?: string; weakSig?: Finding }) {
   const [open, setOpen] = useState(false);
   const copies = (k.embedded ?? []).filter((e) => e.path === p);
-  const more = copies.length > 0;
+  const cert = k.certificate?.path === p ? k.certificate : null;
+  const more = copies.length > 0 || !!cert;
   const toggle = more ? { role: "button", tabIndex: 0, "aria-expanded": open, onClick: () => setOpen(!open),
     onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setOpen(!open); } } } : {};
   return (
     <div className={`comp cr-found ${more ? "clickable" : ""}`} {...toggle}>
       {more && <ChevronRight size={14} className={`cr-chev ${open ? "down" : ""}`} />}
       <code>{p}</code>
-      <span className="cr-forms"><Forms k={k} p={p} /></span>
+      <span className="cr-forms">{cert && <ExpiryWarn c={cert} />}<Forms k={k} p={p} /></span>
       {hash && <code className="muted cr-hash" title={`SHA-256 of the key there: ${hash}`}>{hash.slice(0, 12)}…</code>}
       {open && (
         <div className="cr-more" onClick={(e) => e.stopPropagation()}>
-          {copies.map((e) => <EmbedCopy key={e.offset} e={e} path={false} />)}
+          {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} path={false} />)}
+          {cert && <CertDetails c={cert} weakSig={weakSig} />}
         </div>
       )}
     </div>
@@ -360,12 +397,12 @@ function FoundCard({ p, k, hash }: { p: string; k: CryptoKey; hash?: string }) {
 
 /** The paths a key turns up at besides the one the sheet details, each named by what holds the
  *  key there, with the hash of the secret found there. */
-function AlsoFound({ paths, k, linked }: { paths: string[]; k: CryptoKey; linked: Finding[] }) {
+function AlsoFound({ paths, k, linked, weakSig }: { paths: string[]; k: CryptoKey; linked: Finding[]; weakSig?: Finding }) {
   const page = usePaged(paths);
   return (<>
     <h4>Also found in <span className="num">({paths.length.toLocaleString()})</span></h4>
     {page.rows.map((p) => (
-      <FoundCard key={p} p={p} k={k} hash={(linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256} />
+      <FoundCard key={p} p={p} k={k} weakSig={weakSig} hash={(linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256} />
     ))}
     {page.more}
   </>);
@@ -383,6 +420,8 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
   const copies = (k.embedded ?? []).filter((e) => e.path === bin);
   const primary = modules || bin ? undefined : k.paths[0];
   const also = modules ? [] : k.paths.filter((p) => p !== bin && p !== primary);
+  // The certificate opens from its file's card when that is listed, else it gets its own section.
+  const certOwn = c && !(c.path && also.includes(c.path)) ? c : null;
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
@@ -418,21 +457,12 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
 
         {copies.length > 0 && (<>
           <h4>Embedded in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
-          {copies.map((e) => <EmbedCopy key={e.offset} e={e} />)}
+          {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} />)}
         </>)}
 
-        {c && (<>
+        {certOwn && (<>
           <h4>Certificate</h4>
-          <div className="kv">
-            <span>Subject</span><span>{c.subject || <span className="muted">–</span>}</span>
-            <span>Issuer</span><span>{c.self_signed ? <span className="muted">self-signed</span> : c.issuer || <span className="muted">–</span>}</span>
-            <span>Signature</span><span>{c.sig_alg}{c.sig_hash && ` with ${c.sig_hash.toUpperCase()}`}
-              {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" /></span>}
-              {c.self_signed && <span className="muted"> · not graded, self-signed</span>}</span>
-            <span>CA</span><span>{c.is_ca ? "Yes" : "No"}</span>
-            <span>Expires</span><span><Expiry c={c} /></span>
-            <span>SHA-256</span><code className="vs">{c.sha256}</code>
-          </div>
+          <CertDetails c={certOwn} weakSig={weakSig} />
         </>)}
 
         {k.kind === "module-signer" && (<>
@@ -445,7 +475,7 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
           </div>
         </>)}
 
-        {also.length > 0 && <AlsoFound paths={also} k={k} linked={linked} />}
+        {also.length > 0 && <AlsoFound paths={also} k={k} linked={linked} weakSig={weakSig} />}
         {modules && k.paths.length > 0 && <ModuleList k={k} />}
       </aside>
     </div>
