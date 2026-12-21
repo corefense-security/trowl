@@ -432,7 +432,7 @@ func cmdScan(a args) int {
 	if res.Mode == scan.ModeSBOM {
 		fmt.Printf("%s %s: SBOM only, no image checked\n", paint(status.Bold, "trowl"), model.Version)
 	} else {
-		fmt.Printf("%s %s: %d files (%s), %d ELF\n", paint(status.Bold, "trowl"), model.Version, res.Files, res.Format, res.Binaries)
+		fmt.Printf("%s %s: %d files (%s), %s\n", paint(status.Bold, "trowl"), model.Version, res.Files, res.Format, scan.ELFSummary(res.ELF))
 	}
 	fmt.Println(paint(status.Bold, "findings:") + " " + findingAreas(res.Findings))
 	if res.SbomCounts != nil {
@@ -456,7 +456,7 @@ func cmdScan(a args) int {
 func findingAreas(findings []model.Finding) string {
 	areas := []struct{ prefix, name string }{
 		{"fstab.", "mount options"}, {"kernel.", "kernel config"}, {"elf.", "binaries"},
-		{"secrets.", "secrets"}, {"sbom.", "SBOM"},
+		{"secrets.", "secrets"}, {"crypto.", "crypto"}, {"sbom.", "SBOM"},
 	}
 	counts := make([]int, len(areas))
 	other := 0

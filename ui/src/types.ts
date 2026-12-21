@@ -205,6 +205,68 @@ export interface CveSection {
   unmapped?: { name: string; version: string }[];
 }
 
+/** A crypto inventory grade. Flagged keys aren't weak today but aren't on the CNSA list either. */
+export type CryptoGrade = "broken" | "flagged" | "unknown" | "ok";
+export type CryptoKind = "private-key" | "module-signer" | "certificate" | "public-key" | "ssh-public-key";
+
+/** One key in the crypto inventory, merged across every file it turns up in. */
+export interface CryptoKey {
+  /** The SPKI's SHA-256, "sha256:<hash of the block>" without one, or "signer:..." for a module signer. */
+  id: string;
+  /** The strongest form it turns up as (a private key wins over its certificate). */
+  kind: CryptoKind;
+  kinds: CryptoKind[];
+  alg: string;
+  bits: number | null;
+  curve: string | null;
+  /** Short name such as "RSA-2048" or "EC P-256". */
+  label: string;
+  grade: CryptoGrade;
+  rule: string | null;
+  why: string | null;
+  note: string | null;
+  /** RSA and elliptic curve keys fall to a large quantum computer. An attribute, not a finding. */
+  quantum_vulnerable: boolean;
+  spki_sha256: string | null;
+  paths: string[];
+  private_key: boolean;
+  encrypted: boolean;
+  /** Hashes of the secrets.private-key findings for this key. */
+  secret_sha256: string[];
+  /** Every path is under a test, tests or testdata directory. */
+  test_material: boolean;
+  /** Also in a CA bundle, so counted under its trust store finding. */
+  trust_store: boolean;
+  certificate: {
+    subject: string; issuer: string; sig_alg: string; sig_hash: string | null;
+    self_signed: boolean; is_ca: boolean; not_after: string | null; sha256: string;
+  } | null;
+  /** Module signers only. */
+  signer?: string;
+  digest?: string;
+  modules?: number;
+  /** The ECDSA curve was estimated from the signature size. */
+  approximate?: boolean;
+}
+
+export interface CryptoInventory {
+  summary: {
+    keys: number; broken: number; flagged: number; unknown: number; ok: number;
+    private_keys: number; trust_store: number; test_material: number;
+  };
+  trust_stores: {
+    paths: string[]; sha256: string; certs: number; test_material: boolean;
+    by_grade: Partial<Record<CryptoGrade, number>>; by_alg: Record<string, number>;
+  }[];
+  keys: CryptoKey[];
+}
+
+/** A kernel module signing key, grouped by signer, algorithm and digest. */
+export interface ModuleSigner {
+  signer: string; alg: string; bits: number | null; curve: string | null; digest: string;
+  modules: number; approximate: boolean; grade: CryptoGrade; rule: string | null; why: string | null; note: string | null;
+}
+
 export interface KernelEntry {
   subsystem: string;
   bucket: "harden" | "attack_surface";
@@ -255,11 +317,20 @@ export interface Report {
       config: Record<string, string | null>;
       items: {
         path: string; name: string; size: number; compressed?: boolean; signed: boolean | null;
-        signature: { type: string; length: number } | null; vermagic: string; vermagic_match?: boolean;
+        signature: {
+          type: string; length: number;
+          /** Read from the PKCS#7 signature, when it is one. */
+          signer?: string; alg?: string; bits?: number | null; curve?: string | null; digest?: string; approximate?: boolean;
+        } | null;
+        vermagic: string; vermagic_match?: boolean;
         package: string;
       }[];
+      /** Missing in older reports. */
+      signers?: ModuleSigner[];
     };
   } | null;
   cves?: CveSection | null;
+  /** Every key and certificate in the image, graded. null without an image; missing in older reports. */
+  crypto_inventory?: CryptoInventory | null;
   overview?: { points: { topic: string; text: string }[]; model: string; label: string } | null;
 }

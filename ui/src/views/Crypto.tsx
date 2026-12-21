@@ -1,0 +1,436 @@
+import { ChevronRight, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
+import { Card, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
+
+export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
+  broken: { label: "Broken", color: "var(--critical)", hint: "Under today's minimums: RSA under 2048 bits, DSA, curves under 224 bits, or MD5/SHA-1 signatures" },
+  flagged: { label: "Flagged", color: "var(--warning)", hint: "Works today, but not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02" },
+  unknown: { label: "Unknown", color: "var(--neutral)", hint: "Algorithm or size can't be read, such as an encrypted PKCS#8 key" },
+  ok: { label: "OK", color: "var(--good)", hint: "On the CNSA list: RSA 3072+, P-384, P-521, ML-DSA, SLH-DSA, LMS or XMSS" },
+};
+const GRADES: CryptoGrade[] = ["broken", "flagged", "unknown", "ok"];
+
+const KIND: Record<CryptoKind, string> = {
+  "private-key": "Private key", certificate: "Certificate", "public-key": "Public key",
+  "ssh-public-key": "SSH public key", "module-signer": "Module signer",
+};
+
+const TEST_NOTE = "Every copy sits under a test, tests or testdata directory. Probably a fixture, but still shipped.";
+
+function GradeLabel({ g, note }: { g: CryptoGrade; note?: string | null }) {
+  return (
+    <span className="st" title={GRADE[g].hint}>
+      <i className="dot" style={{ background: GRADE[g].color }} />{GRADE[g].label}
+      {note && <span className="muted">· {note}</span>}
+    </span>
+  );
+}
+
+/** The size column. A curve says more than its bit count; post-quantum names carry their own. */
+function size(k: Pick<CryptoKey, "bits" | "curve" | "approximate">) {
+  if (k.curve) return `${k.curve}${k.approximate ? " (est.)" : ""}`;
+  return k.bits ? `${k.bits} bits` : "–";
+}
+
+/** What's notable about a key, as chips under the sheet's heading. Quantum-safe is called out because it's the rare one. */
+function Flags({ k }: { k: CryptoKey }) {
+  const c = k.certificate;
+  const tags: [string, string][] = [];
+  if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
+    ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
+  if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
+  if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
+  if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
+  if (!k.quantum_vulnerable && k.grade === "ok") tags.push(["Quantum-safe", "Not broken by a large quantum computer"]);
+  if (k.test_material) tags.push(["Test", TEST_NOTE]);
+  if (k.trust_store) tags.push(["Trust store", "In a CA bundle, so counted under its trust store finding"]);
+  if (!tags.length) return null;
+  return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
+}
+
+/** The Location column. A module signer names the modules it signed, by file name since their
+ *  directories are all alike. A trust store member names its own file when it has one, else its
+ *  CN within the bundle. */
+function Where({ k, store }: { k: CryptoKey; store?: { paths: string[] } }) {
+  if (k.kind === "module-signer") {
+    const more = (k.modules ?? k.paths.length) - 1;
+    // Reports from before signers carried their modules only have the count.
+    if (!k.paths.length) return <span className="ink2">{k.modules?.toLocaleString()} kernel module{k.modules === 1 ? "" : "s"}</span>;
+    return (
+      <span title={k.paths.slice(0, 20).join("\n") + (k.paths.length > 20 ? `\n… ${k.paths.length - 20} more` : "")}>
+        <code>{k.paths[0].split("/").pop()}</code>{more > 0 && <span className="muted"> +{more.toLocaleString()} module{more === 1 ? "" : "s"}</span>}
+      </span>
+    );
+  }
+  const own = store ? k.paths.filter((p) => !store.paths.includes(p)) : k.paths;
+  if (!own.length) {
+    if (!store) return <span className="muted">–</span>;
+    const cn = /(?:^|,)CN=([^,]+)/.exec(k.certificate?.subject ?? "")?.[1] ?? k.certificate?.subject;
+    return <span title={k.certificate?.subject}><span className="muted">in bundle · </span>{cn || "certificate"}</span>;
+  }
+  return (
+    <span title={k.paths.join("\n")}>
+      <code>{own[0]}</code>{own.length > 1 && <span className="muted"> +{own.length - 1}</span>}
+    </span>
+  );
+}
+
+/** Grades as one strip, then the counts that need a look: broken, flagged and private keys. */
+function Strength({ inv }: { inv: CryptoInventory }) {
+  const s = inv.summary;
+  return (
+    <Card title="Key strength" className="span-7"
+      hint={`${s.keys.toLocaleString()} key${s.keys === 1 ? "" : "s"}, graded against CNSA 1.0/2.0`}>
+      <div className="ig">
+        <div className="ig-strip" role="img" aria-label={GRADES.map((g) => `${s[g]} ${GRADE[g].label.toLowerCase()}`).join(", ")}>
+          {GRADES.map((g) => s[g] > 0 && <i key={g} style={{ flex: s[g], background: GRADE[g].color, minWidth: 4 }} title={`${s[g]} ${GRADE[g].label.toLowerCase()}`} />)}
+          {s.keys === 0 && <i style={{ flex: 1, background: "var(--surface-2)" }} />}
+        </div>
+        <div className="ig-stats">
+          <div><div className="l"><i className="swatch" style={{ background: GRADE.broken.color }} />Broken</div>
+            <div className="n num">{s.broken.toLocaleString()}</div><div className="f">weak keys present in image</div></div>
+          <div><div className="l"><i className="swatch" style={{ background: GRADE.flagged.color }} />Flagged</div>
+            <div className="n num">{s.flagged.toLocaleString()}</div><div className="f">not on the CNSA list</div></div>
+          <div><div className="l"><i className="swatch" style={{ background: "var(--serious)" }} />Private keys</div>
+            <div className="n num">{s.private_keys.toLocaleString()}</div><div className="f">shipped in the image</div></div>
+        </div>
+        {(s.trust_store > 0 || s.test_material > 0) && (
+          <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>
+            {s.trust_store > 0 && `${s.trust_store.toLocaleString()} more in trust stores, counted on their own. `}
+            {s.test_material > 0 && `${s.test_material.toLocaleString()} only in test directories.`}
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Keys outside trust stores by algorithm, each bar split by grade. */
+function ByAlgorithm({ keys, inStores }: { keys: CryptoKey[]; inStores: number }) {
+  const rows = useMemo(() => {
+    const m = new Map<string, Record<CryptoGrade, number>>();
+    for (const k of keys) {
+      const r = m.get(k.label) ?? { broken: 0, flagged: 0, unknown: 0, ok: 0 };
+      r[k.grade]++;
+      m.set(k.label, r);
+    }
+    const total = (r: Record<CryptoGrade, number>) => GRADES.reduce((n, g) => n + r[g], 0);
+    return [...m.entries()].map(([label, r]) => ({ label, r, n: total(r) }))
+      .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label));
+  }, [keys]);
+  const top = rows.slice(0, 8);
+  const max = Math.max(1, ...top.map((x) => x.n));
+  return (
+    <Card title="Keys by algorithm" className="span-5">
+      {top.length === 0 ? <div className="empty">{inStores ? "No keys outside trust stores." : "No keys found."}</div> : (<>
+        <div className="sev-legend">
+          {GRADES.filter((g) => rows.some((x) => x.r[g])).map((g) => (
+            <span key={g}><i className="swatch" style={{ background: GRADE[g].color }} />{GRADE[g].label}</span>
+          ))}
+        </div>
+        {top.map((x) => (
+          <div className="sr" key={x.label}>
+            <code className="ellipsis" title={x.label}>{x.label}</code>
+            <div className="stack" style={{ width: `max(${(100 * x.n) / max}%, 6px)` }}>
+              {GRADES.filter((g) => x.r[g]).map((g) => <i key={g} style={{ flex: x.r[g], background: GRADE[g].color }} title={`${x.r[g]} ${GRADE[g].label.toLowerCase()}`} />)}
+            </div>
+            <span className="n num">{x.n}</span>
+          </div>
+        ))}
+        {rows.length > top.length && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>+{rows.length - top.length} more</div>}
+      </>)}
+    </Card>
+  );
+}
+
+type SecretEv = {
+  key_id?: string; sha256?: string; test_material?: boolean;
+  alg?: string; bits?: number | null; curve?: string | null; grade?: CryptoGrade;
+};
+
+/** Findings about a key. Tokens can sit in the same file as a key, but they aren't about it. */
+const KEY_CHECKS = new Set(["secrets.private-key", "secrets.private-key-json", "secrets.baked-host-key"]);
+
+/** "aws-access-key" reads as "Aws access key" in the Kind column. */
+function secretKind(f: Finding) {
+  const s = f.check.replace(/^secrets\./, "").replace(/-/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** The key a secret finding is about: by key id, or by path for a host key finding that carries none. */
+function keyOf(f: Finding, byId: Map<string, CryptoKey>, keys: CryptoKey[]) {
+  if (!KEY_CHECKS.has(f.check)) return undefined;
+  const k = byId.get((f.evidence as SecretEv).key_id ?? "") ?? keys.find((x) => x.private_key && x.paths.includes(f.path));
+  return k && !k.trust_store ? k : undefined;
+}
+
+function useEscape(onClose: () => void) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+}
+
+/** A secret that isn't a key we could read: a token, a password, a key we couldn't parse. */
+function SecretSheet({ f, onClose }: { f: Finding; onClose: () => void }) {
+  useEscape(onClose);
+  const e = f.evidence as SecretEv;
+  return (
+    <div className="overlay" onClick={onClose}>
+      <aside className="sheet cve-sheet" onClick={(ev) => ev.stopPropagation()} role="dialog" aria-label={f.title}>
+        <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
+        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{secretKind(f)}</div>
+        <h3>{f.title}</h3>
+        <h4>Details</h4>
+        <div className="kv">
+          <span>Path</span><code className="vs">{f.path}</code>
+          {f.detail && <><span>Detail</span><span>{f.detail}</span></>}
+          {e.grade && <><span>Grade</span><span><GradeLabel g={e.grade} /></span></>}
+          {e.alg && <><span>Key</span><span>{e.alg}{e.curve || e.bits ? ` · ${size({ bits: e.bits ?? null, curve: e.curve ?? null, approximate: false })}` : ""}</span></>}
+          {e.sha256 && <><span>SHA-256</span><code className="vs">{e.sha256}</code></>}
+          {e.test_material && <><span>Test</span><span>{TEST_NOTE}</span></>}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/** Every path a key was seen at. A module signer can have thousands, so those are paged out in steps. */
+function PathList({ k }: { k: CryptoKey }) {
+  const [n, setN] = useState(50);
+  const modules = k.kind === "module-signer";
+  return (<>
+    <h4>{modules ? "Signed modules" : "Paths"} <span className="num">({k.paths.length.toLocaleString()})</span></h4>
+    {k.paths.slice(0, n).map((p) => <div key={p} className="cr-path"><code>{p}</code></div>)}
+    {k.paths.length > n && (
+      <button className="share-link" onClick={() => setN(n + 200)}>Show {Math.min(200, k.paths.length - n).toLocaleString()} more</button>
+    )}
+  </>);
+}
+
+function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
+  k: CryptoKey; secrets: Finding[]; byId: Map<string, CryptoKey>; keys: CryptoKey[]; weakSig?: Finding; onClose: () => void;
+}) {
+  useEscape(onClose);
+  const c = k.certificate;
+  const linked = secrets.filter((f) => keyOf(f, byId, keys)?.id === k.id);
+  return (
+    <div className="overlay" onClick={onClose}>
+      <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
+        <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
+        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{KIND[k.kind]}</div>
+        <h3><code style={{ fontSize: 15 }}>{k.label}</code></h3>
+        <Flags k={k} />
+
+        <h4>Details</h4>
+        <div className="kv">
+          <span>Grade</span><span><GradeLabel g={k.grade} note={k.note} />{k.rule && <span className="muted"> ({k.rule})</span>}</span>
+          {k.why && <><span>Why</span><span>{k.why}</span></>}
+          <span>Algorithm</span><span>{k.alg}</span>
+          <span>Size</span><span>{size(k)}{k.curve && k.bits ? ` · ${k.bits} bits` : ""}</span>
+          <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer" : k.grade === "ok" ? "Quantum-safe" : <span className="muted">–</span>}</span>
+          {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
+          {k.spki_sha256 && <><span>SPKI SHA-256</span><code className="vs">{k.spki_sha256}</code></>}
+        </div>
+
+        {c && (<>
+          <h4>Certificate</h4>
+          <div className="kv">
+            <span>Subject</span><span>{c.subject || <span className="muted">–</span>}</span>
+            <span>Issuer</span><span>{c.self_signed ? <span className="muted">self-signed</span> : c.issuer || <span className="muted">–</span>}</span>
+            <span>Signature</span><span>{c.sig_alg}{c.sig_hash && ` with ${c.sig_hash.toUpperCase()}`}
+              {weakSig && <span title={weakSig.detail}> · <GradeLabel g="broken" /></span>}
+              {c.self_signed && <span className="muted"> · not graded, self-signed</span>}</span>
+            <span>CA</span><span>{c.is_ca ? "Yes" : "No"}</span>
+            <span>Expires</span><span>{c.not_after ?? <span className="muted">–</span>}</span>
+            <span>SHA-256</span><code className="vs">{c.sha256}</code>
+          </div>
+        </>)}
+
+        {k.kind === "module-signer" && (<>
+          <h4>Module signing</h4>
+          <div className="kv">
+            <span>Signer</span><span>{k.signer}</span>
+            <span>Digest</span><span>{k.digest}</span>
+            {!k.paths.length && <><span>Modules</span><span className="num">{k.modules?.toLocaleString()}</span></>}
+            {k.approximate && <><span>Note</span><span>The signature holds no key, so the curve is estimated from its size.</span></>}
+          </div>
+        </>)}
+
+        {linked.length > 0 && (<>
+          <h4>Findings</h4>
+          {linked.map((f, i) => {
+            const h = (f.evidence as SecretEv).sha256;
+            return (
+              <div className="comp cr-finding" key={`${f.path}:${i}`} title={f.detail}>
+                <code>{f.path}</code><span className="chip">{f.title}</span>
+                {h && <code className="muted" title={`SHA-256 of the match: ${h}`}>{h.slice(0, 12)}…</code>}
+              </div>
+            );
+          })}
+        </>)}
+
+        {k.paths.length > 0 && <PathList k={k} />}
+      </aside>
+    </div>
+  );
+}
+
+/** A secret with no inventory row. A private key finding still carries the strength it was read with. */
+function SecretRow({ f, sel, onOpen }: { f: Finding; sel: boolean; onOpen: () => void }) {
+  const e = f.evidence as SecretEv;
+  const dash = <span className="muted">–</span>;
+  return (
+    <tr className={`clickable ${sel ? "sel" : ""}`} onClick={onOpen} title={f.title}>
+      <td className="ellipsis" style={{ maxWidth: 360 }}><code>{f.path}</code></td>
+      <td>{e.alg ? <code>{e.alg}</code> : dash}</td>
+      <td className="ink2">{e.alg ? size({ bits: e.bits ?? null, curve: e.curve ?? null, approximate: false }) : dash}</td>
+      <td>{e.grade ? <GradeLabel g={e.grade} /> : dash}</td>
+      <td>{secretKind(f)}</td>
+    </tr>
+  );
+}
+
+type Store = CryptoInventory["trust_stores"][number];
+type Item =
+  | { t: "secret"; f: Finding; i: number }
+  | { t: "key"; k: CryptoKey; store?: Store }
+  | { t: "store"; s: Store; members: CryptoKey[] };
+
+export default function Crypto({ r, params }: { r: Report; params: URLSearchParams }) {
+  const inv = r.crypto_inventory;
+  const secrets = useMemo(() => r.findings.filter((f) => f.check.startsWith("secrets.")), [r]);
+  // Weak certificate signatures by certificate hash, so the sheet can show the finding's verdict.
+  const weakSigs = useMemo(() => new Map(r.findings.filter((f) => f.check === "crypto.weak-cert-signature")
+    .map((f) => [(f.evidence as { cert_sha256?: string }).cert_sha256 ?? "", f])), [r]);
+  const keys = useMemo(() => inv?.keys ?? [], [inv]);
+  const byId = useMemo(() => new Map(keys.map((k) => [k.id, k])), [keys]);
+  // A private key's finding lives on its key's row. What's left has no key to show.
+  const loose = useMemo(() => secrets.filter((f) => !keyOf(f, byId, keys)), [secrets, byId, keys]);
+  const [q, setQ] = useState("");
+  const [grade, setGrade] = useState(params.get("grade") ?? "all");
+  const [kind, setKind] = useState("all");
+  const [tests, setTests] = useState(true);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [sheet, setSheet] = useState<CryptoKey | null>(null);
+  const [secret, setSecret] = useState<Finding | null>(null);
+
+  const needle = q.trim().toLowerCase();
+  const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
+
+  // Trust store members fold under their bundle, so a CA bundle reads as one row until opened.
+  const items = useMemo(() => {
+    const match = (k: CryptoKey) => (grade === "all" || k.grade === grade) && (kind === "all" || k.kind === kind) &&
+      (tests || !k.test_material) &&
+      (!needle || k.label.toLowerCase().includes(needle) || k.alg.toLowerCase().includes(needle) ||
+        k.paths.some((p) => p.toLowerCase().includes(needle)) || !!k.certificate?.subject.toLowerCase().includes(needle) ||
+        !!k.signer?.toLowerCase().includes(needle));
+    // A secret's grade is its key's, when it carries one, so a grade filter keeps those.
+    const matchSecret = (f: Finding) => (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
+      (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
+      (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
+    const out: Item[] = [
+      ...loose.map((f, i) => ({ t: "secret" as const, f, i })).filter((x) => matchSecret(x.f)),
+      ...standalone.filter(match).map((k) => ({ t: "key" as const, k })),
+    ];
+    for (const s of inv?.trust_stores ?? []) {
+      const members = keys.filter((k) => k.trust_store && k.paths.some((p) => s.paths.includes(p)) && match(k));
+      if (!members.length) continue;
+      out.push({ t: "store", s, members });
+      if (open.has(s.sha256)) out.push(...members.map((k) => ({ t: "key" as const, k, store: s })));
+    }
+    return out;
+  }, [keys, standalone, loose, inv, needle, grade, kind, tests, open]);
+  const page = usePage(items, `${needle}|${grade}|${kind}|${tests}`, true); // fixed at 10 rows, pager always shown
+
+  const count = (f: (k: CryptoKey) => boolean) => keys.filter(f).length;
+  const total = keys.length + loose.length;
+  const gradeOpts = [{ value: "all", label: "All", n: total },
+    ...GRADES.map((g) => ({ value: g, label: GRADE[g].label,
+      n: count((k) => k.grade === g) + loose.filter((f) => (f.evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
+  const kindOpts = [{ value: "all", label: "All", n: total },
+    ...(Object.keys(KIND) as CryptoKind[]).map((x) => ({ value: x, label: KIND[x], n: count((k) => k.kind === x) })).filter((o) => o.n > 0),
+    ...(loose.length ? [{ value: "secret", label: "Other secret", n: loose.length }] : [])];
+  const toggle = (sha: string) => setOpen((o) => { const n = new Set(o); if (n.has(sha)) n.delete(sha); else n.add(sha); return n; });
+  const shown = items.reduce((n, it) => n + (it.t === "store" ? it.members.length : it.t === "key" && it.store ? 0 : 1), 0);
+  // An open trust store can run past a page. Its later pages start with a reminder of whose members they are.
+  const lead = page.rows[0];
+  const continued = lead?.t === "key" ? lead.store : undefined;
+  const anyTest = (inv?.summary.test_material ?? 0) > 0 || loose.some((f) => (f.evidence as SecretEv).test_material);
+
+  return (
+    <div className="grid">
+      <section className="card span-12">
+        <PageHead title="Secrets"
+          note="Secrets are judged by exposure, crypto by strength. A shipped private key is one row, with its strength beside it; every other key and certificate is listed too, good ones included." />
+      </section>
+      {inv && <Strength inv={inv} />}
+      {inv && <ByAlgorithm keys={standalone} inStores={inv.summary.trust_store} />}
+
+      <div className="span-12">
+        {!inv && <div className="card empty">This report predates the crypto inventory, so keys aren't graded. Rescan to see them.</div>}
+        <div className="toolbar">
+          <SearchBox value={q} onChange={setQ} placeholder="Path, algorithm, subject or signer" />
+          <Dropdown label="Grade" value={grade} options={gradeOpts} onChange={setGrade} />
+          <Dropdown label="Kind" value={kind} options={kindOpts} onChange={setKind} />
+          {anyTest && <Switch label="Test material" on={tests} onChange={setTests} title="Show findings that only sit in test, tests or testdata directories" />}
+          <span className="spacer" />
+          <span className="muted num" title="Keys and secrets; a trust store counts its certificates">{shown.toLocaleString()} of {total.toLocaleString()}</span>
+        </div>
+        <div className="table-wrap">
+          <table className="cr-table">
+            <thead>
+              <tr><th>Location</th><th>Algorithm</th><th>Size</th><th>Grade</th><th>Kind</th></tr>
+            </thead>
+            <tbody ref={page.bodyRef}>
+              {continued && (
+                <tr className="clickable cr-store cr-cont" onClick={() => toggle(continued.sha256)} aria-expanded>
+                  <td colSpan={5}>
+                    <span className="cr-store-h">
+                      <ChevronRight size={14} className="cr-chev down" />
+                      <b>Trust store</b><code>{continued.paths[0]}</code><span className="muted">continued</span>
+                    </span>
+                  </td>
+                </tr>
+              )}
+              {page.rows.map((it) => it.t === "store" ? (
+                <tr key={`store:${it.s.sha256}`} className="clickable cr-store" onClick={() => toggle(it.s.sha256)} aria-expanded={open.has(it.s.sha256)}>
+                  <td colSpan={5}>
+                    <span className="cr-store-h">
+                      <ChevronRight size={14} className={`cr-chev ${open.has(it.s.sha256) ? "down" : ""}`} />
+                      <b>Trust store</b>
+                      <code title={it.s.paths.join("\n")}>{it.s.paths[0]}</code>
+                      {it.s.paths.length > 1 && <span className="muted">+{it.s.paths.length - 1} cop{it.s.paths.length === 2 ? "y" : "ies"}</span>}
+                      <span className="muted num">{it.members.length.toLocaleString()} of {it.s.certs.toLocaleString()} certificates</span>
+                      {GRADES.filter((g) => it.members.some((k) => k.grade === g)).map((g) => (
+                        <span key={g} className="st num" title={GRADE[g].hint}><i className="dot" style={{ background: GRADE[g].color }} />{it.members.filter((k) => k.grade === g).length}</span>
+                      ))}
+                      {it.s.test_material && <span className="chip" title={TEST_NOTE}>Test</span>}
+                    </span>
+                  </td>
+                </tr>
+              ) : it.t === "secret" ? (
+                <SecretRow key={`secret:${it.i}`} f={it.f} sel={secret === it.f} onOpen={() => setSecret(it.f)} />
+              ) : (
+                <tr key={`${it.store ? "in:" : ""}${it.k.id}`} className={`clickable ${it.store ? "cr-nested" : ""} ${sheet?.id === it.k.id ? "sel" : ""}`} onClick={() => setSheet(it.k)}>
+                  <td className="ellipsis" style={{ maxWidth: 360 }}><Where k={it.k} store={it.store} /></td>
+                  <td><code>{it.k.alg}</code></td>
+                  <td className="ink2">{size(it.k)}</td>
+                  <td><GradeLabel g={it.k.grade} note={it.k.note} /></td>
+                  <td title={it.k.kinds.map((x) => KIND[x]).join(", ")}>{KIND[it.k.kind]}{it.k.kinds.length > 1 && <span className="muted"> +{it.k.kinds.length - 1}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {items.length === 0 && <div className="empty">{total ? "Nothing matches these filters." :
+            "No secrets, keys or certificates found."}</div>}
+        </div>
+        {items.length > 0 && page.pager}
+      </div>
+      {sheet && <KeySheet k={sheet} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
+      {secret && <SecretSheet f={secret} onClose={() => setSecret(null)} />}
+    </div>
+  );
+}

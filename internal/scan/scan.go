@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	cryptocheck "github.com/corefense-security/trowl/internal/checks/crypto"
 	"github.com/corefense-security/trowl/internal/checks/elfcheck"
 	"github.com/corefense-security/trowl/internal/checks/fstab"
 	"github.com/corefense-security/trowl/internal/checks/kconfig"
@@ -55,7 +56,7 @@ type Result struct {
 	Mode       string
 	Findings   []model.Finding
 	Files      int
-	Binaries   int
+	ELF        *pyjson.Counter // ELF files by kind: executable, library, module, object, other
 	Format     string
 	SbomCounts *pyjson.Obj  // nil without an SBOM
 	OpenVEX    *openvex.Doc // nil when no CVEs were checked
@@ -69,15 +70,24 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 	rootfs := u.Rootfs
 	var findings []model.Finding
 	binaries := []any{}
+	elfKinds := pyjson.NewCounter() // every ELF file by kind, kernel modules included
 	fileCount, secretCount := 0, 0
+	keys := cryptocheck.NewCollector()
 
 	st := status.Start("trowling binaries")
 	unpack.IterFiles(rootfs, func(imagePath, real string) {
 		fileCount++
+		keys.Scan(imagePath, real)
 		found := secrets.ScanFile(imagePath, real)
 		secretCount += len(found)
 		findings = append(findings, found...)
-		if props := elfcheck.Analyse(real); props != nil {
+		props := elfcheck.Analyse(real)
+		if props != nil {
+			elfKinds.Add(props.G("kind").(string), 1)
+		}
+		// Kernel modules are only counted: the kernel section describes each one, signature and
+		// all, and the hardening checks are for userland.
+		if props != nil && props.G("kind") != "module" {
 			b := pyjson.O("path", imagePath)
 			for _, k := range props.Keys() {
 				b.Set(k, props.G(k))
@@ -95,8 +105,8 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		st.Fail("")
 		return nil, fmt.Errorf("no files found in %s; the image may be corrupt", py.CleanPath(image))
 	}
-	walked := fmt.Sprintf("%d files, %d ELF, %d secret(s)", fileCount, len(binaries), secretCount)
-	if len(binaries) == 0 {
+	walked := fmt.Sprintf("%d files, %s, %s", fileCount, ELFSummary(elfKinds), count(secretCount, "secret", "secrets"))
+	if len(elfKinds.Keys()) == 0 {
 		st.Fail(walked)
 	} else {
 		st.Ok(walked)
@@ -123,6 +133,9 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 	} else {
 		st.Fail("not found")
 	}
+
+	cryptoSection, cryptoFindings := cryptoInventory(keys, findings, kernelSection)
+	findings = append(findings, cryptoFindings...)
 
 	userVEX, cdxVEX, err := readVEX(opt)
 	if err != nil {
@@ -177,9 +190,29 @@ func Run(u *unpack.Unpacked, image string, opt Options) (*Result, error) {
 		image:    pyjson.O("path", py.CleanPath(image), "format", u.SourceFormat, "files", fileCount, "notes", notes),
 		format:   u.SourceFormat,
 		files:    fileCount,
-		findings: findings, binaries: binaries, fstab: fstabEntries, kernel: kernelSection,
-		sbom: sbomSection, cves: cves, vexOut: vexOut,
+		findings: findings, binaries: binaries, elfKinds: elfKinds, fstab: fstabEntries, kernel: kernelSection,
+		sbom: sbomSection, cves: cves, vexOut: vexOut, crypto: cryptoSection,
 	}, opt), nil
+}
+
+// cryptoInventory finishes the crypto inventory. The kernel's module signers join the keys
+// found in files, and each secrets.private-key finding is linked to its key's row.
+func cryptoInventory(keys *cryptocheck.Collector, findings []model.Finding, kernel *pyjson.Obj) (*pyjson.Obj, []model.Finding) {
+	st := status.Start("grading keys")
+	for _, s := range kconfig.Signers(kernel) {
+		keys.AddSigner(s)
+	}
+	for _, f := range findings {
+		if f.Check != "secrets.private-key" || f.Evidence == nil {
+			continue
+		}
+		id, _ := f.Evidence.G("key_id").(string)
+		sha, _ := f.Evidence.G("sha256").(string)
+		keys.LinkSecret(id, sha)
+	}
+	out, inv := keys.Finish()
+	st.Ok(cryptocheck.Headline(inv))
+	return inv, out
 }
 
 // RunSBOM analyses an SBOM, and its VEX when given, without an image. There is nothing to compare
@@ -241,7 +274,7 @@ func RunSBOM(opt Options) (*Result, error) {
 	}
 	return assemble(assembly{
 		mode: ModeSBOM, format: "SBOM",
-		findings: findings, binaries: []any{}, fstab: []any{}, kernel: kernel,
+		findings: findings, binaries: []any{}, elfKinds: pyjson.NewCounter(), fstab: []any{}, kernel: kernel,
 		sbom: sbomSection, cves: cves, vexOut: vexOut,
 	}, opt), nil
 }
@@ -372,12 +405,29 @@ type assembly struct {
 	format   string
 	files    int
 	findings []model.Finding
-	binaries []any
+	binaries []any           // ELF files other than kernel modules
+	elfKinds *pyjson.Counter // every ELF file by kind
 	fstab    any
 	kernel   any // *pyjson.Obj, or nil
 	sbom     *pyjson.Obj
 	cves     *pyjson.Obj
 	vexOut   *openvex.Doc
+	crypto   *pyjson.Obj // the crypto inventory; nil without an image
+}
+
+// ELFSummary counts the ELF files the way the dashboard does: executables and libraries are the
+// binaries the hardening checks cover, and kernel modules are counted apart. "94 binaries, 1 kernel module".
+func ELFSummary(elf *pyjson.Counter) string {
+	return fmt.Sprintf("%s, %s", count(elf.Get("executable")+elf.Get("library"), "binary", "binaries"),
+		count(elf.Get("module"), "kernel module", "kernel modules"))
+}
+
+// count says "1 binary" or "3 binaries".
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // assemble sorts the findings, builds the report and writes the Overview summary.
@@ -390,16 +440,16 @@ func assemble(a assembly, opt Options) *Result {
 		}
 		return a.Path < b.Path
 	})
-	byCheck, elfKinds := pyjson.NewCounter(), pyjson.NewCounter()
+	byCheck := pyjson.NewCounter()
 	findingObjs := make([]any, len(findings))
 	for i, f := range findings {
 		byCheck.Add(f.Check, 1)
 		findingObjs[i] = f.Obj()
 	}
-	for _, b := range a.binaries {
-		elfKinds.Add(b.(*pyjson.Obj).G("kind").(string), 1)
+	var sbomOut, cvesOut, cryptoOut any
+	if a.crypto != nil {
+		cryptoOut = a.crypto
 	}
-	var sbomOut, cvesOut any
 	if a.sbom != nil {
 		sbomOut = a.sbom
 	}
@@ -413,7 +463,7 @@ func assemble(a assembly, opt Options) *Result {
 		"image", a.image,
 		"summary", pyjson.O(
 			"by_check", byCheck,
-			"elf", elfKinds,
+			"elf", a.elfKinds,
 			"scanned_at", opt.Started.UTC().Format(time.RFC3339),
 			"duration_s", nil,
 		),
@@ -423,13 +473,14 @@ func assemble(a assembly, opt Options) *Result {
 		"kernel", a.kernel,
 		"sbom", sbomOut,
 		"cves", cvesOut,
+		"crypto_inventory", cryptoOut,
 		"overview", nil,
 	)
 	if opt.Model != "" && opt.CacheDir != "" {
 		st := status.Start("writing overview")
 		runner := llm.NewRunner(opt.Model, opt.CacheDir, opt.Network)
 		defer runner.Close()
-		facts := overviewFacts(findingObjs, a.binaries, kernelObj, a.sbom, a.cves, a.mode == ModeImage)
+		facts := overviewFacts(findingObjs, a.binaries, kernelObj, a.sbom, a.cves, a.crypto, a.mode == ModeImage)
 		if ov := llm.Overview(runner, facts); ov != nil {
 			result.Set("overview", ov)
 			st.Ok(llm.Models[opt.Model].Label)
@@ -438,7 +489,7 @@ func assemble(a assembly, opt Options) *Result {
 		}
 	}
 	result.G("summary").(*pyjson.Obj).Set("duration_s", py.Round2(time.Since(opt.Started).Seconds()))
-	res := &Result{Report: result, Mode: a.mode, Findings: findings, Files: a.files, Binaries: len(a.binaries),
+	res := &Result{Report: result, Mode: a.mode, Findings: findings, Files: a.files, ELF: a.elfKinds,
 		Format: a.format, OpenVEX: a.vexOut}
 	if a.sbom != nil {
 		res.SbomCounts = a.sbom.G("status_counts").(*pyjson.Obj)
@@ -463,7 +514,7 @@ func truthy(v any) bool {
 // overviewFacts are the facts the model interprets for the Overview summary. Every number is
 // computed here, and the model only explains them. Keys are numbered in the order to cover them.
 // Without an image (image false) there are no filesystems, binaries or package presence to cover.
-func overviewFacts(findings []any, binaries []any, kernel, sb, cv *pyjson.Obj, image bool) *pyjson.Obj {
+func overviewFacts(findings []any, binaries []any, kernel, sb, cv, inv *pyjson.Obj, image bool) *pyjson.Obj {
 	facts := pyjson.New()
 	sv := pyjson.New()
 	if sb != nil && !image {
@@ -531,7 +582,39 @@ func overviewFacts(findings []any, binaries []any, kernel, sb, cv *pyjson.Obj, i
 	facts.Set("3. Filesystems", pyjson.O("Insecure mounts (missing a secure flag)", len(mountIssues), "Those mounts", mountIssues,
 		"Secrets found per directory", secretDirs(secretPaths, maxSecretDirs)))
 	facts.Set("4. Hardening", hardeningFacts(binaries))
+	if inv != nil {
+		facts.Set("5. Crypto", cryptoFacts(inv))
+	}
 	return facts
+}
+
+// cryptoFacts sums up the key inventory. Strength only: exposed private keys are already under
+// the secrets facts, and are just counted here.
+func cryptoFacts(inv *pyjson.Obj) *pyjson.Obj {
+	weak := []any{}
+	for _, r := range inv.G("keys").([]any) {
+		row := r.(*pyjson.Obj)
+		if row.G("grade") != cryptocheck.Broken || row.G("trust_store") == true {
+			continue
+		}
+		where := ""
+		if row.G("kind") == cryptocheck.KindModuleSigner {
+			where = fmt.Sprintf(" signing %d kernel modules", row.G("modules"))
+		} else if paths := row.G("paths").([]any); len(paths) > 0 {
+			where = " at " + paths[0].(string)
+		}
+		if row.G("test_material") == true {
+			where += " (test material)"
+		}
+		weak = append(weak, row.G("label").(string)+where)
+	}
+	summary := inv.G("summary").(*pyjson.Obj)
+	return pyjson.O(
+		"Keys and certificates", cryptocheck.Headline(inv),
+		"Weak keys present in image", weak[:min(10, len(weak))],
+		"Keys only in test directories", summary.G("test_material"),
+		"Note", "Flagged means not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02, not that the key is weak today.",
+	)
 }
 
 // kernelFix is the setting that clears a failing option, such as CONFIG_PROC_KCORE=n.

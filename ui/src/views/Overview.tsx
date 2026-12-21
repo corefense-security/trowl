@@ -1,4 +1,4 @@
-import { ArrowUpRight, Box, ChevronRight, HardDrive, KeyRound, LockKeyhole, UserCog, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, Box, ChevronRight, FileKey, HardDrive, KeyRound, LockKeyhole, UserCog, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { Route } from "../App";
 import type { CveRow, Report } from "../types";
@@ -62,6 +62,8 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
   const execs = judged.filter((b) => b.kind === "executable");
   const secrets = r.findings.filter((f) => f.check.startsWith("secrets."));
   const mounts = r.findings.filter((f) => f.check === "fstab.mount-options");
+  // Missing in reports from before the crypto inventory, which then show no Weak keys tile.
+  const keys = r.crypto_inventory?.summary;
   const options = useMemo(() => new Set(r.kernel?.entries.map((e) => e.option)), [r]);
 
   const cf = judged.filter((b) => b.cf_protection);
@@ -153,8 +155,13 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
             onClick={() => go("cves", { status: "affected" })}
             foot={cves.sources.kev ? `${cves.summary.kev} in CISA KEV` : "CISA KEV not checked"} />
         )}
-        <Stat icon={<KeyRound size={15} />} label="Secrets" value={noImage ? null : secrets.length} onClick={() => go("filesystems")}
+        <Stat icon={<KeyRound size={15} />} label="Secrets" value={noImage ? null : secrets.length} onClick={() => go("crypto")}
           foot={noImage ? "needs an image" : secrets.length ? "keys or tokens in the image" : "no keys or tokens found"} />
+        {(noImage || keys) && (
+          <Stat icon={<FileKey size={15} />} label="Weak keys" value={noImage || !keys ? null : keys.broken}
+            onClick={() => go("crypto", keys?.broken ? { grade: "broken" } : undefined)}
+            foot={noImage || !keys ? "needs an image" : keys.keys ? `${keys.flagged} flagged of ${keys.keys} key${keys.keys === 1 ? "" : "s"}` : "no keys or certificates found"} />
+        )}
         <Stat icon={<HardDrive size={15} />} label="Insecure mounts" value={noImage ? null : mounts.length} onClick={() => go("filesystems")}
           foot={noImage ? "needs an image" : r.fstab.length ? (mounts.length ? "missing a secure mount flag" : "all carry the secure flags") : "no /etc/fstab in the image"} />
         {(noImage || judged.some((b) => b.mode !== undefined)) && (

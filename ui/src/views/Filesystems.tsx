@@ -1,5 +1,6 @@
 import { TriangleAlert } from "lucide-react";
-import type { Finding, Report } from "../types";
+import type { Route } from "../App";
+import type { Report } from "../types";
 import { PageHead, usePage } from "../ui";
 
 type Mount = Report["fstab"][number];
@@ -23,25 +24,16 @@ function mountOf(path: string, mounts: Mount[]): string {
   return best;
 }
 
-function detail(f: Finding) {
-  const e = f.evidence as { encrypted?: boolean; sha256?: string };
-  const parts = [];
-  if (e.sha256) parts.push(<code key="h" title={`SHA-256 of the match: ${e.sha256}`}>{e.sha256.slice(0, 12)}…</code>);
-  if (f.detail) parts.push(<span key="d" className="muted">{f.detail}</span>);
-  return parts.length ? <span className="fs-detail">{parts}</span> : <span className="muted">–</span>;
-}
-
-export default function Filesystems({ r }: { r: Report }) {
-  const secrets = r.findings.filter((f) => f.check.startsWith("secrets."));
-  const byMount = new Map<string, Finding[]>();
-  for (const f of secrets) {
+export default function Filesystems({ r, go }: { r: Report; go: (r: Route) => void }) {
+  // The secrets themselves are on the Secrets page. Here they're only counted per mount.
+  const byMount = new Map<string, number>();
+  for (const f of r.findings) {
+    if (!f.check.startsWith("secrets.")) continue;
     const m = mountOf(f.path, r.fstab);
-    byMount.set(m, [...(byMount.get(m) ?? []), f]);
+    byMount.set(m, (byMount.get(m) ?? 0) + 1);
   }
 
   const mountPage = usePage(r.fstab, null, true);
-  const secretRows = [...byMount.entries()].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, fs]) => fs.map((f, i) => ({ f, i })));
-  const secretPage = usePage(secretRows, null, true);
 
   return (
     <div className="grid">
@@ -63,7 +55,7 @@ export default function Filesystems({ r }: { r: Report }) {
             <tbody ref={mountPage.bodyRef}>
               {mountPage.rows.map((e) => {
                 const missing = e.missing ?? [];
-                const n = byMount.get(e.mountpoint.replace(/\/+$/, "") || "/")?.length ?? 0;
+                const n = byMount.get(e.mountpoint.replace(/\/+$/, "") || "/") ?? 0;
                 return (
                   <tr key={e.line}>
                     <td><code>{e.mountpoint}</code></td>
@@ -72,7 +64,9 @@ export default function Filesystems({ r }: { r: Report }) {
                     <td title={`Options: ${e.options.join(",")}`}>{missing.length
                       ? <span className="fs-missing"><TriangleAlert size={14} /><span>add: {missing.map((m, i) => <span key={m}>{i > 0 && ", "}<code>{m}</code></span>)}</span></span>
                       : <span className="muted">–</span>}</td>
-                    <td className="c">{n ? <b className="no num">{n}</b> : <span className="muted">–</span>}</td>
+                    <td className="c">{n
+                      ? <button className="fs-count no num" title="Open them on the Secrets page" onClick={() => go("crypto")}>{n}</button>
+                      : <span className="muted">–</span>}</td>
                   </tr>
                 );
               })}
@@ -82,30 +76,6 @@ export default function Filesystems({ r }: { r: Report }) {
         </>)}
       </section>
 
-      <section className="card span-12">
-        <PageHead title="Secrets and keys"
-          note={secrets.length ? `${secrets.length} found across ${byMount.size} mount point${byMount.size === 1 ? "" : "s"}` : `${(r.image?.files ?? 0).toLocaleString()} files checked`} />
-        {secrets.length === 0 ? (
-          <div className="fs-none">
-            <b>No private keys, baked-in host keys or tokens found.</b>
-            <div className="muted">Checked for PEM, OpenSSH and PuTTY private keys, SSH and Dropbear host keys shipped in the image, and AWS, GitHub, GitLab, Slack and Google tokens.</div>
-          </div>
-        ) : (<>
-          <table>
-            <thead><tr><th>Path</th><th>What</th><th>Hash</th></tr></thead>
-            <tbody ref={secretPage.bodyRef}>
-              {secretPage.rows.map(({ f, i }) => (
-                  <tr key={`${f.path}:${f.title}:${i}`}>
-                    <td><code>{f.path}</code></td>
-                    <td>{f.title}</td>
-                    <td>{detail(f)}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-          {secretPage.pager}
-        </>)}
-      </section>
     </div>
   );
 }

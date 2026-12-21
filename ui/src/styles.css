@@ -428,8 +428,6 @@ tr.sel td { background: var(--accent-soft); }
 @media (max-width: 900px) { .ig-stats { grid-template-columns: 1fr; gap: 10px; } .ig-stats > div { border-left: 0; padding-left: 0; } }
 
 /* Filesystems page */
-.fs-none { display: grid; gap: 4px; font-size: 13px; padding: 4px 0; }
-.fs-detail { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 12.5px; }
 
 /* Overview layout. Summary and stats span the page. CVE and hardening cards sit below. */
 .ov { display: grid; gap: 16px; }
@@ -638,3 +636,18 @@ code.cmd { color: var(--accent); background: var(--accent-soft); padding: 0 4px;
 
 /* The overlay's Status cell when trowl and the SBOM disagree, with one labelled line each. */
 .st-stack { display: grid; gap: 4px; }
+
+/* Secrets */
+.fs-count { background: none; border: 0; padding: 0 4px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.fs-count:hover { color: var(--ink); }
+.cr-flags { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
+.cr-finding { flex-wrap: wrap; gap: 6px; }
+.cr-cont td { padding-top: 6px; padding-bottom: 6px; }
+.cr-store td { background: var(--surface-2); }
+.cr-store-h { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.cr-store-h code { font-size: 12px; }
+.cr-chev { color: var(--muted); transition: transform 0.15s; }
+.cr-chev.down { transform: rotate(90deg); }
+.cr-nested td:first-child { padding-left: 34px; }
+.cr-path { font-size: 12px; padding: 3px 0; word-break: break-all; }
+@media (prefers-reduced-motion: reduce) { .cr-chev { transition: none; } }
