@@ -80,6 +80,7 @@ type key struct {
 	kinds      map[string]bool
 	paths      map[string]bool
 	forms      map[string]map[string]bool // what holds it at each path, such as "PEM certificate" or "Binary"
+	pathKinds  map[string]map[string]bool // what it is at each path: the private key, a certificate, ...
 	encrypted  bool
 	cert       *certInfo // the first certificate for this key, by path
 	certPath   string
@@ -235,12 +236,16 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 	row := c.keys[id]
 	if row == nil {
 		row = &key{id: id, spki: spki, alg: k.alg, bits: k.bits, curve: k.curve,
-			kinds: map[string]bool{}, paths: map[string]bool{}, forms: map[string]map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{},
+			kinds: map[string]bool{}, paths: map[string]bool{}, forms: map[string]map[string]bool{}, pathKinds: map[string]map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{},
 			embedded: map[string][]copyAt{}}
 		c.keys[id] = row
 	}
 	row.kinds[k.kind] = true
 	row.paths[imagePath] = true
+	if row.pathKinds[imagePath] == nil {
+		row.pathKinds[imagePath] = map[string]bool{}
+	}
+	row.pathKinds[imagePath][k.kind] = true
 	if k.form != "" {
 		if row.forms[imagePath] == nil {
 			row.forms[imagePath] = map[string]bool{}
@@ -294,7 +299,7 @@ func (c *Collector) AddSigner(s Signer) {
 		paths[p] = true
 	}
 	c.keys[id] = &key{id: id, alg: s.Alg, bits: s.Bits, curve: s.Curve,
-		kinds: map[string]bool{KindModuleSigner: true}, paths: paths, forms: map[string]map[string]bool{},
+		kinds: map[string]bool{KindModuleSigner: true}, paths: paths, forms: map[string]map[string]bool{}, pathKinds: map[string]map[string]bool{},
 		secrets: map[string]bool{}, stores: map[string]bool{}, embedded: map[string][]copyAt{}, signer: &s}
 }
 
@@ -422,11 +427,18 @@ func sectionOffset(l Location) any {
 	return l.SectionOffset
 }
 
-// foundIn lists every path the key is at with what holds it there, by path.
+// foundIn lists every path the key is at, by path, with what holds it there and what it is
+// there, strongest kind first.
 func (k *key) foundIn() []any {
 	out := []any{}
 	for _, p := range sortedKeys(k.paths) {
-		out = append(out, pyjson.O("path", p, "forms", anyList(sortedKeys(k.forms[p]))))
+		kinds := []string{}
+		for _, kind := range kindOrder {
+			if k.pathKinds[p][kind] {
+				kinds = append(kinds, kind)
+			}
+		}
+		out = append(out, pyjson.O("path", p, "forms", anyList(sortedKeys(k.forms[p])), "kinds", anyList(kinds)))
 	}
 	return out
 }

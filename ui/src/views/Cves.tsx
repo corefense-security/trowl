@@ -81,8 +81,10 @@ function SourceNote({ rows, sources, noImage }: { rows: CveRow[]; sources: CveSe
       : <> · Add <Opt>--kernel-tree</Opt> for kernel VEX</>
     : null;
   if (inventory) {
-    return <span title="Without an SBOM, versions are read from the binaries and backported fixes aren't known. Every match counts as Affected unless the kernel check clears it.">
-      {inventory === "kernel only" ? "Kernel CVEs only" : "Matched by binary version"}{kernelNote}</span>;
+    const what = inventory === "kernel only" ? "Kernel CVEs only" : inventory === "binaries" ? "Matched by binary version"
+      : `Matched by ${inventory} package version`;
+    return <span title="Without an SBOM, backported fixes aren't known. Every match counts as Affected unless the kernel check clears it.">
+      {what}{kernelNote}</span>;
   }
   return (
     <span title={feed ? `Version match: ${feed.source}, updated ${feed.updated.slice(0, 10)}` : undefined}>

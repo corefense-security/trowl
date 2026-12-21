@@ -234,7 +234,7 @@ export interface CryptoKey {
   spki_sha256: string | null;
   paths: string[];
   /** Every path with what holds the key there: "Binary", "Library", "Service account", "JWK", "PEM certificate"... Absent in older reports. */
-  found_in?: { path: string; forms: string[] }[];
+  found_in?: { path: string; forms: string[]; /** What the key is there, strongest first. Absent in older reports. */ kinds?: CryptoKind[] }[];
   private_key: boolean;
   encrypted: boolean;
   /** Hashes of the secrets.private-key findings for this key. */

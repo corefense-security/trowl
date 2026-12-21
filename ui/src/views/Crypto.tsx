@@ -36,9 +36,12 @@ function specFor(k: CryptoKey): { href: string; label: string } | null {
 type Cert = NonNullable<CryptoKey["certificate"]>;
 
 /** A warning triangle for a certificate that has expired or expires soon, else nothing. */
+/** Whether a certificate has expired or expires within the policy's window. */
+const needsWarning = (c: Cert) => c.days_left != null && (c.days_left < 0 || !!c.expiring);
+
 function ExpiryWarn({ c }: { c: Cert }) {
   const d = c.days_left;
-  if (d == null || (d >= 0 && !c.expiring)) return null;
+  if (d == null || !needsWarning(c)) return null;
   const why = d < 0 ? `Expired on ${c.not_after}` : `Expires on ${c.not_after}, ${d} day${d === 1 ? "" : "s"} left`;
   return (
     <span className="cr-warn" title={why} role="img" aria-label={why}>
@@ -347,10 +350,21 @@ function ModuleList({ k }: { k: CryptoKey }) {
   </>);
 }
 
-/** What holds the key at a path, as chips. Older reports don't say. */
-function Forms({ k, p, f, skip }: { k: CryptoKey; p: string; f?: Finding; skip?: string[] }) {
+/** A kind as a noun in a chip, such as "DER public key". Acronyms keep their case. */
+const NOUN: Record<CryptoKind, string> = {
+  "private-key": "private key", "public-key": "public key", certificate: "certificate", "certificate-request": "certificate request",
+  "dh-parameters": "DH parameters", "pgp-public-key": "PGP public key", "ssh-public-key": "SSH public key", "module-signer": "module signer",
+};
+
+/** What holds the key at a path, as chips: its form, what a binary's copies are, then whether
+ *  the copy there is encrypted or on a security key. Older reports don't say what holds it. */
+function Forms({ k, p, f, skip, copies = [] }: { k: CryptoKey; p: string; f?: Finding; skip?: string[]; copies?: Copy[] }) {
   const forms = k.found_in?.find((x) => x.path === p)?.forms ?? [];
   const tags: [string, string][] = forms.filter((x) => !skip?.includes(x)).map((x) => [x, ""]);
+  for (const e of copies) {
+    const name = e.kind ? `${e.format} ${NOUN[e.kind]}` : e.format;
+    if (!tags.some(([t]) => t === name)) tags.push([name, ""]);
+  }
   if ((f?.evidence as { encrypted?: boolean } | undefined)?.encrypted) tags.push(["Encrypted", "Protected by a passphrase or password"]);
   if (k.security_key && forms.some((x) => x.startsWith("SSH"))) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
   return <>{tags.map(([t, why]) => <span key={t} className="chip" title={why || undefined}>{t}</span>)}</>;
@@ -362,10 +376,11 @@ type Copy = NonNullable<CryptoKey["embedded"]>[number];
 function EmbedCopy({ e, k, f, path = true }: { e: Copy; k: CryptoKey; f?: Finding; path?: boolean }) {
   return (
     <div className="kv cr-embed">
-      {path && <><span>Binary</span><span className="cr-forms"><code className="vs">{e.path}</code><Forms k={k} p={e.path} f={f} skip={["Binary", "Library"]} /><CopyChips copies={[e]} /></span></>}
+      {path && <><span>{isLibrary(k, e.path) ? "Library" : "Binary"}</span>
+        <span className="cr-forms"><code className="vs">{e.path}</code><Forms k={k} p={e.path} f={f} skip={["Binary", "Library"]} copies={[e]} /></span></>}
       <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
       {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
-      <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
+      <span>Length</span><span className="num">{e.length.toLocaleString()} bytes</span>
       <span>SHA-256</span>{e.sha256 === k.spki_sha256
         ? <span className="muted" title="This copy is the public key's SPKI itself">Same as SPKI SHA-256</span>
         : <code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>}
@@ -373,18 +388,14 @@ function EmbedCopy({ e, k, f, path = true }: { e: Copy; k: CryptoKey; f?: Findin
   );
 }
 
-/** What a binary's copies are, as chips such as "DER public key". */
-function CopyChips({ copies }: { copies: Copy[] }) {
-  const names = [...new Set(copies.map((e) => e.kind ? `${e.format} ${KIND[e.kind].toLowerCase()}` : e.format))];
-  return <>{names.map((x) => <span key={x} className="chip">{x}</span>)}</>;
-}
+const isLibrary = (k: CryptoKey, p: string) => !!k.found_in?.find((x) => x.path === p)?.forms.includes("Library");
 
-/** "Expired 12 days ago" or "30 days left", with its warning, for a certificate that needs one. */
+/** "Expired 12 days ago" or "Expires in 30 days", with its warning, for a certificate that needs one. */
 function ExpiryLine({ c }: { c: Cert }) {
   const d = c.days_left;
-  if (d == null || (d >= 0 && !c.expiring)) return null;
+  if (d == null || !needsWarning(c)) return null;
   return (
-    <span className="cr-hash st"><ExpiryWarn c={c} />
+    <span className="cr-line st"><ExpiryWarn c={c} />
       {d < 0 ? `Expired ${-d} day${d === -1 ? "" : "s"} ago` : `Expires in ${d} day${d === 1 ? "" : "s"}`}</span>
   );
 }
@@ -403,7 +414,7 @@ function FoundCard({ p, k, f, weakSig }: { p: string; k: CryptoKey; f?: Finding;
     <div className={`comp cr-found ${more ? "clickable" : ""}`} {...toggle}>
       {more && <ChevronRight size={14} className={`cr-chev ${open ? "down" : ""}`} />}
       <code>{p}</code>
-      <span className="cr-forms"><Forms k={k} p={p} f={f} />{copies.length > 0 && <CopyChips copies={copies} />}</span>
+      <span className="cr-forms"><Forms k={k} p={p} f={f} copies={copies} /></span>
       {cert && <ExpiryLine c={cert} />}
       {hash && <code className="muted cr-hash" title={`SHA-256 of the key there: ${hash}`}>{hash.slice(0, 12)}…</code>}
       {open && (
@@ -442,14 +453,18 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
   const copies = (k.embedded ?? []).filter((e) => e.path === first);
   const primary = copies.length ? undefined : first;
   // What sits at that place, for its heading. Older reports don't say what a binary copy is.
-  const holdsPrivate = copies.length ? copies.some((e) => (e.kind ?? (priv?.includes(e.path) ? "private-key" : "")) === "private-key")
-    : !!first && !!priv?.includes(first);
-  const isCert = !!primary && (c?.path === primary || !!k.found_in?.find((x) => x.path === primary)?.forms.some((f) => /certificate/i.test(f)));
+  // Where the private key sits: its secret findings say, and so does what the key is at each
+  // path, which also covers a library's own test key that has no finding.
+  const privAt = new Set([...(priv ?? []), ...(k.found_in ?? []).filter((x) => x.kinds?.includes("private-key")).map((x) => x.path),
+    ...(k.embedded ?? []).filter((e) => e.kind === "private-key").map((e) => e.path)]);
+  const kindAt = first ? k.found_in?.find((x) => x.path === first)?.kinds?.[0] : undefined;
+  const holds = first && privAt.has(first) ? "Private key" : kindAt === "dh-parameters" || (!kindAt && k.kind === "dh-parameters") ? "DH parameters" : "Public key";
+  const isCert = !!primary && (c?.path === primary || kindAt === "certificate");
   const also = modules ? [] : k.paths.filter((p) => p !== first);
   // A secret's other places split in two: where its private key sits, and where only its public
   // half does. Rotating the key means changing both.
-  const privAlso = priv?.length ? also.filter((p) => priv.includes(p)) : [];
-  const pubAlso = priv?.length ? also.filter((p) => !priv.includes(p)) : also;
+  const privAlso = also.filter((p) => privAt.has(p));
+  const pubAlso = also.filter((p) => !privAt.has(p));
   // The certificate opens from its file's card when that is listed, else it gets its own section.
   const certOwn = c && !(c.path && also.includes(c.path)) ? c : null;
   return (
@@ -482,7 +497,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
         </>)}
 
         {(copies.length > 0 || primary) && (<>
-          <h4>{holdsPrivate ? "Private key" : "Public key"} found in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
+          <h4>{holds} found in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
           {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} f={linked.find((f) => f.path === e.path)} />)}
           {primary && (
             <div className="kv">
@@ -507,7 +522,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
         </>)}
 
         {privAlso.length > 0 && <AlsoFound title="Private key also in" paths={privAlso} k={k} linked={linked} weakSig={weakSig} />}
-        {pubAlso.length > 0 && <AlsoFound title={priv?.length ? "Public key in" : "Also found in"} paths={pubAlso} k={k} linked={linked} weakSig={weakSig} />}
+        {pubAlso.length > 0 && <AlsoFound title={privAt.size ? "Public key in" : "Also found in"} paths={pubAlso} k={k} linked={linked} weakSig={weakSig} />}
         {modules && k.paths.length > 0 && <ModuleList k={k} />}
       </aside>
     </div>

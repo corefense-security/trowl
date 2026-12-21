@@ -352,6 +352,23 @@ func TestFoundIn(t *testing.T) {
 		"/usr/bin/verifier": KindPublic}; !reflect.DeepEqual(kinds, want) {
 		t.Errorf("embedded kinds = %v, want %v", kinds, want)
 	}
+	// Each path says what the key is there.
+	pathKinds := map[string]string{}
+	for _, f := range row.G("found_in").([]any) {
+		at := f.(*pyjson.Obj)
+		var ks []string
+		for _, x := range at.G("kinds").([]any) {
+			ks = append(ks, x.(string))
+		}
+		pathKinds[at.G("path").(string)] = strings.Join(ks, ",")
+	}
+	if want := map[string]string{
+		"/etc/app/other.json": KindPrivate, "/etc/app/service-account.json": KindPrivate, "/etc/der/ec.pub.der": KindPublic,
+		"/etc/keys/ec.key": KindPrivate, "/etc/ssl/certs/device.pem": KindCert, "/usr/bin/fwupdate": KindPrivate,
+		"/usr/bin/verifier": KindPublic, "/usr/lib/libfw.so.1": KindPrivate,
+	}; !reflect.DeepEqual(pathKinds, want) {
+		t.Errorf("found_in kinds = %v, want %v", pathKinds, want)
+	}
 	if p := row.G("certificate").(*pyjson.Obj).G("path"); p != "/etc/ssl/certs/device.pem" {
 		t.Errorf("certificate path = %v", p)
 	}
