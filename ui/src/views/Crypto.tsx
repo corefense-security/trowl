@@ -107,32 +107,12 @@ function size(k: Pick<CryptoKey, "bits" | "curve" | "approximate">) {
 /** Post-quantum or stateful hash-based, and graded ok. A key whose algorithm can't be read is never safe. */
 const quantumSafe = (k: CryptoKey) => k.quantum_safe ?? (!k.quantum_vulnerable && k.grade === "ok");
 
-/** What's notable about a key, as chips under the sheet's heading. Quantum-safe is called out because it's the rare one. */
-function Flags({ k }: { k: CryptoKey }) {
-  const c = k.certificate;
-  const tags: [string, string][] = [];
-  if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
-    ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
-  // Older reports don't say what each binary copy is. Those go by the row.
-  const inBinary = (k.embedded ?? []).map((e) => e.kind ?? (k.private_key ? "private-key" : k.kind));
-  if (inBinary.includes("private-key")) tags.push(["In binary", "The private key is compiled into a binary, anyone with the firmware can extract it"]);
-  else if (inBinary.length) tags.push([k.private_key ? "Public key in binary" : "In binary",
-    k.private_key ? "Only the public key is compiled into a binary, the private key ships as a file"
-      : "Compiled into a binary, replacing it takes a new build"]);
-  if (k.keystore) tags.push([k.keystore, "Read out of a keystore"]);
-  if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
-  if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
-  if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, it exposes nothing`]);
-  // A certificate's own traits, its expiry included, sit with the certificate unless the row is one.
-  if (k.kind === "certificate" && c?.is_ca) tags.push(["CA", "A certificate authority"]);
-  if (k.kind === "certificate" && c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
-  if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
-  if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not in a final NIST standard"]
-    : ["Quantum-safe", "Not broken by a large quantum computer"]);
-  if (k.test_material && !k.known_test_key) tags.push(["Test", TEST_NOTE]);
-  if (k.trust_store) tags.push(["Trust store", "In a CA bundle, counted under its trust store finding"]);
-  if (!tags.length) return null;
-  return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
+/** Whether a large quantum computer breaks the key, as a colored badge under the sheet's heading. A flagged key gets none. */
+function QuantumBadge({ k }: { k: CryptoKey }) {
+  if (k.grade === "flagged") return null;
+  if (quantumSafe(k)) return <div className="cr-flags"><span className="chip cr-q safe" title="Not broken by a large quantum computer">Quantum-safe</span></div>;
+  if (k.quantum_vulnerable) return <div className="cr-flags"><span className="chip cr-q unsafe" title="Broken by a large quantum computer">Quantum-unsafe</span></div>;
+  return null;
 }
 
 /** A key's paths, where its private key sits first, a binary among those first: a copy there is
@@ -376,11 +356,11 @@ function EmbedCopy({ e, k, path = true }: { e: Copy; k: CryptoKey; path?: boolea
   return (
     <div className="kv cr-embed">
       {path && <><span>Binary</span><code className="vs">{e.path}</code></>}
-      {e.kind && <><span>Holds</span><span>{e.kind === "private-key" ? "Private key" : `${KIND[e.kind]} only`}</span></>}
+      {!path && e.kind && <><span>Holds</span><span>{e.kind === "private-key" ? "Private key" : `${KIND[e.kind]} only`}</span></>}
       <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
       {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
       <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
-      <span>Copy SHA-256</span>{e.sha256 === k.spki_sha256
+      <span>SHA-256</span>{e.sha256 === k.spki_sha256
         ? <span className="muted" title="This copy is the public key's SPKI itself">Same as SPKI SHA-256</span>
         : <code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>}
     </div>
@@ -437,6 +417,10 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
   const first = modules ? undefined : order[0];
   const copies = (k.embedded ?? []).filter((e) => e.path === first);
   const primary = copies.length ? undefined : first;
+  // What sits at that place, for its heading. Older reports don't say what a binary copy is.
+  const holdsPrivate = copies.length ? copies.some((e) => (e.kind ?? (priv?.includes(e.path) ? "private-key" : "")) === "private-key")
+    : !!first && !!priv?.includes(first);
+  const isCert = !!primary && (c?.path === primary || !!k.found_in?.find((x) => x.path === primary)?.forms.some((f) => /certificate/i.test(f)));
   const also = modules ? [] : k.paths.filter((p) => p !== first);
   // A secret's other places split in two: where its private key sits, and where only its public
   // half does. Rotating the key means changing both.
@@ -450,7 +434,7 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
         <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
         <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{KIND[k.kind]}</div>
         <h3><code style={{ fontSize: 15 }}>{k.label}</code></h3>
-        <Flags k={k} />
+        <QuantumBadge k={k} />
 
         <h4>Details</h4>
         <div className="kv">
@@ -459,12 +443,8 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
           {k.known_test_key && <><span>Known test key</span><span>{k.known_test_key}, published with the library's source</span></>}
           <span>Algorithm</span><span>{k.alg}<Spec k={k} /></span>
           <span>Size</span><span>{size(k)}{k.curve && k.bits ? ` · ${k.bits} bits` : ""}</span>
-          <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer"
-            : quantumSafe(k) ? (k.grade === "flagged" ? "Built to resist one, but not in a final NIST standard" : "Quantum-safe")
-            : <span className="muted">–</span>}</span>
           {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
           <KeyHash k={k} />
-          {primary && <><span>Path</span><span className="cr-forms"><code className="vs">{primary}</code><Forms k={k} p={primary} /></span></>}
         </div>
 
         {k.pgp && (<>
@@ -477,9 +457,14 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
           </div>
         </>)}
 
-        {copies.length > 0 && (<>
-          <h4>Embedded in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
+        {(copies.length > 0 || primary) && (<>
+          <h4>{holdsPrivate ? "Private key" : "Public key"} found in{copies.length > 1 && <span className="num"> ({copies.length} copies)</span>}</h4>
           {copies.map((e) => <EmbedCopy key={e.offset} e={e} k={k} />)}
+          {primary && (
+            <div className="kv">
+              <span>{isCert ? "Certificate" : "File"}</span><span className="cr-forms"><code className="vs">{primary}</code><Forms k={k} p={primary} /></span>
+            </div>
+          )}
         </>)}
 
         {certOwn && (<>
