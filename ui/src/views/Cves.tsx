@@ -77,13 +77,12 @@ function SourceNote({ rows, sources, noImage }: { rows: CveRow[]; sources: CveSe
   // An image scan reads the config from the image, so only the tree is asked for there.
   const kernelNote = !sources.kernel_vex && rows.some((r) => r.kernel)
     ? noImage
-      ? <> · For kernel VEX, pass <Opt>--kernel-tree</Opt> and <Opt>--kernel-config</Opt></>
-      : <> · For kernel VEX, pass <Opt>--kernel-tree</Opt></>
+      ? <> · Add <Opt>--kernel-tree</Opt> and <Opt>--kernel-config</Opt> for kernel VEX</>
+      : <> · Add <Opt>--kernel-tree</Opt> for kernel VEX</>
     : null;
   if (inventory) {
-    return <span title="No SBOM, so there are no Fixed or Not affected statuses from it: every match shows as Affected unless the kernel check clears it.">
-      No SBOM passed · {inventory === "kernel only" && "kernel CVEs only · "}
-      {inventory === "binaries" && "versions read from binaries, no backports checked"}{kernelNote}</span>;
+    return <span title="Without an SBOM, versions are read from the binaries and backported fixes aren't known. Every match counts as Affected unless the kernel check clears it.">
+      {inventory === "kernel only" ? "Kernel CVEs only" : "Matched by binary version"}{kernelNote}</span>;
   }
   return (
     <span title={feed ? `Version match: ${feed.source}, updated ${feed.updated.slice(0, 10)}` : undefined}>
@@ -121,7 +120,7 @@ function Attention({ s, rows, sources, noImage }: { s: CveSection["summary"]; ro
   return (
     <Card title={noImage ? "CVEs in SBOM packages" : "CVEs in installed packages"} hint={<SourceNote rows={rows} sources={sources} noImage={noImage} />} className="span-7">
       <div className="ig">
-        <div className="ig-row"><span><span><b className="num">{sources.inventory ? "–" : fixed.toLocaleString()}</b>{sources.inventory ? "Fixed: needs an SBOM" : "Fixed"}</span>
+        <div className="ig-row"><span><span><b className="num">{sources.inventory ? "–" : fixed.toLocaleString()}</b>Fixed{sources.inventory && <span className="muted" title="Fixed and backported CVEs come from an SBOM's VEX data"> (SBOM required)</span>}</span>
           {notAffected > 0 && <span className="ig-ign"><b className="num">{notAffected.toLocaleString()}</b>Not affected</span>}</span><span><b className="num">{open.toLocaleString()}</b>Affected</span></div>
         <div className="ig-strip" role="img" aria-label={`${fixed} fixed, ${notAffected} not affected, ${open} affected`}>
           <i style={{ flex: fixed, background: "var(--good-soft)" }} title={`${fixed.toLocaleString()} fixed`} />
