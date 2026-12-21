@@ -4,17 +4,33 @@ import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Repo
 import { Card, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
 
 export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
-  broken: { label: "Broken", color: "var(--critical)", hint: "Under today's minimums: RSA under 2048 bits, DSA, curves under 224 bits, or MD5/SHA-1 signatures" },
+  broken: { label: "Broken", color: "var(--critical)", hint: "Under today's minimums: RSA, DH or Elgamal under 2048 bits, DSA, curves under 224 bits, or MD5/SHA-1 signatures" },
   flagged: { label: "Flagged", color: "var(--warning)", hint: "Works today, but not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02" },
   unknown: { label: "Unknown", color: "var(--neutral)", hint: "Algorithm or size can't be read, such as an encrypted PKCS#8 key" },
-  ok: { label: "OK", color: "var(--good)", hint: "On the CNSA list: RSA 3072+, P-384, P-521, ML-DSA, SLH-DSA, LMS or XMSS" },
+  ok: { label: "OK", color: "var(--good)", hint: "On the CNSA list: RSA or DH 3072+, P-384, P-521, or post-quantum: ML-KEM, ML-DSA (also composite), SLH-DSA, LMS, XMSS" },
 };
 const GRADES: CryptoGrade[] = ["broken", "flagged", "unknown", "ok"];
 
 const KIND: Record<CryptoKind, string> = {
-  "private-key": "Private key", certificate: "Certificate", "public-key": "Public key",
-  "ssh-public-key": "SSH public key", "module-signer": "Module signer",
+  "private-key": "Private key", certificate: "Certificate", "certificate-request": "Certificate request",
+  "pgp-public-key": "PGP public key", "public-key": "Public key", "ssh-public-key": "SSH public key",
+  "module-signer": "Module signer", "dh-parameters": "DH parameters",
 };
+
+/** Where a post-quantum or hash-based algorithm is specified. Shown small beside its name. */
+function specFor(k: CryptoKey): { href: string; label: string } | null {
+  const a = k.alg;
+  const pq = /^(ML-|SLH-|HashML-|HashSLH-)/.test(a);
+  if (k.pgp && pq) return { href: "https://datatracker.ietf.org/doc/draft-ietf-openpgp-pqc/", label: "OpenPGP PQC draft" };
+  if (a.startsWith("ML-DSA-") && a.includes("+")) return { href: "https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/", label: "composite ML-DSA draft" };
+  if (a.startsWith("ML-KEM-")) return { href: "https://csrc.nist.gov/pubs/fips/203/final", label: "FIPS 203" };
+  if (a.startsWith("ML-DSA-") || a.startsWith("HashML-DSA-")) return { href: "https://csrc.nist.gov/pubs/fips/204/final", label: "FIPS 204" };
+  if (a.startsWith("SLH-DSA-") || a.startsWith("HashSLH-DSA-")) return { href: "https://csrc.nist.gov/pubs/fips/205/final", label: "FIPS 205" };
+  if (a === "LMS") return { href: "https://www.rfc-editor.org/rfc/rfc8554", label: "RFC 8554" };
+  if (a.startsWith("XMSS")) return { href: "https://www.rfc-editor.org/rfc/rfc8391", label: "RFC 8391" };
+  if (k.quantum_safe) return { href: "https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md", label: "pre-standard, oqs-provider" };
+  return null;
+}
 
 const TEST_NOTE = "Every copy sits under a test, tests or testdata directory. Probably a fixture, but still shipped.";
 
@@ -33,6 +49,9 @@ function size(k: Pick<CryptoKey, "bits" | "curve" | "approximate">) {
   return k.bits ? `${k.bits} bits` : "–";
 }
 
+/** Post-quantum or stateful hash-based, and graded ok. A key whose algorithm can't be read is never safe. */
+const quantumSafe = (k: CryptoKey) => k.quantum_safe ?? (!k.quantum_vulnerable && k.grade === "ok");
+
 /** What's notable about a key, as chips under the sheet's heading. Quantum-safe is called out because it's the rare one. */
 function Flags({ k }: { k: CryptoKey }) {
   const c = k.certificate;
@@ -40,11 +59,15 @@ function Flags({ k }: { k: CryptoKey }) {
   if (k.private_key) tags.push([k.encrypted ? "Private, encrypted" : "Private", k.encrypted
     ? "A passphrase-protected private key for this key ships in the image" : "An unencrypted private key for this key ships in the image"]);
   if (k.embedded?.length) tags.push(["In binary", "Compiled into a binary, so anyone with the firmware can extract it"]);
+  if (k.keystore) tags.push([k.keystore, "Read out of a keystore file"]);
+  if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
+  if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
   if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, so it exposes nothing`]);
   if (c?.is_ca) tags.push(["CA", "A certificate authority"]);
   if (c?.self_signed) tags.push(["Self-signed", "Its own signature isn't graded"]);
   if (k.approximate) tags.push(["Estimated", "Curve estimated from the signature size"]);
-  if (!k.quantum_vulnerable && k.grade === "ok") tags.push(["Quantum-safe", "Not broken by a large quantum computer"]);
+  if (quantumSafe(k)) tags.push(k.grade === "flagged" ? ["Pre-standard PQ", "Built to resist a quantum computer, but not a NIST standard yet"]
+    : ["Quantum-safe", "Not broken by a large quantum computer"]);
   if (k.test_material && !k.known_test_key) tags.push(["Test", TEST_NOTE]);
   if (k.trust_store) tags.push(["Trust store", "In a CA bundle, so counted under its trust store finding"]);
   if (!tags.length) return null;
@@ -200,6 +223,13 @@ function SecretSheet({ f, onClose }: { f: Finding; onClose: () => void }) {
   );
 }
 
+/** A small, muted link to where a post-quantum or hash-based algorithm is specified. */
+function Spec({ k }: { k: CryptoKey }) {
+  const s = specFor(k);
+  if (!s) return null;
+  return <a className="cr-spec" href={s.href} target="_blank" rel="noreferrer" title={`Specification: ${s.label}`}>{s.label} ↗</a>;
+}
+
 /** The key's hash: the SubjectPublicKeyInfo's SHA-256, or for a key with no SPKI (GOST, Ed448,
  *  post-quantum private keys) the SHA-256 of its encoding, which is what its inventory id holds. */
 function KeyHash({ k }: { k: CryptoKey }) {
@@ -240,12 +270,24 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
           <span>Grade</span><span><GradeLabel g={k.grade} note={k.note} />{k.rule && <span className="muted"> ({k.rule})</span>}</span>
           {k.why && <><span>Why</span><span>{k.why}</span></>}
           {k.known_test_key && <><span>Known test key</span><span>{k.known_test_key}, published with the library's source</span></>}
-          <span>Algorithm</span><span>{k.alg}</span>
+          <span>Algorithm</span><span>{k.alg}<Spec k={k} /></span>
           <span>Size</span><span>{size(k)}{k.curve && k.bits ? ` · ${k.bits} bits` : ""}</span>
-          <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer" : k.grade === "ok" ? "Quantum-safe" : <span className="muted">–</span>}</span>
+          <span>Quantum</span><span>{k.quantum_vulnerable ? "Vulnerable to a large quantum computer"
+            : quantumSafe(k) ? (k.grade === "flagged" ? "Built to resist one, but not a NIST standard yet" : "Quantum-safe")
+            : <span className="muted">–</span>}</span>
           {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
           <KeyHash k={k} />
         </div>
+
+        {k.pgp && (<>
+          <h4>OpenPGP</h4>
+          <div className="kv">
+            <span>Fingerprint</span><code className="vs">{k.pgp.fingerprint.replace(/(.{4})/g, "$1 ").trim()}</code>
+            {k.pgp.uid && <><span>User ID</span><span>{k.pgp.uid}</span></>}
+            <span>Version</span><span>v{k.pgp.version}{k.pgp.subkey ? ", subkey" : ""}</span>
+            <span>Created</span><span>{k.pgp.created}</span>
+          </div>
+        </>)}
 
         {!!k.embedded?.length && (<>
           <h4>Embedded in <span className="num">({k.embedded.length})</span></h4>
@@ -346,16 +388,17 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
   // What the headline counts: no trust store members and no libraries' own test keys.
   const counted = useMemo(() => standalone.filter((k) => !k.known_test_key), [standalone]);
+  const [qsafe, setQsafe] = useState(false);
 
   // Trust store members fold under their bundle, so a CA bundle reads as one row until opened.
   const items = useMemo(() => {
     const match = (k: CryptoKey) => (grade === "all" || k.grade === grade) && (kind === "all" || k.kind === kind) &&
-      (tests || !k.test_material) &&
+      (tests || !k.test_material) && (!qsafe || quantumSafe(k)) &&
       (!needle || k.label.toLowerCase().includes(needle) || k.alg.toLowerCase().includes(needle) ||
         k.paths.some((p) => p.toLowerCase().includes(needle)) || !!k.certificate?.subject.toLowerCase().includes(needle) ||
         !!k.signer?.toLowerCase().includes(needle));
     // A secret's grade is its key's, when it carries one, so a grade filter keeps those.
-    const matchSecret = (f: Finding) => (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
+    const matchSecret = (f: Finding) => !qsafe && (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
       (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
       (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
     // What the image itself carries comes first. Test material, keys in test directories and
@@ -375,8 +418,8 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     out.push(...standalone.filter((k) => k.test_material && match(k)).map((k) => ({ t: "key" as const, k })),
       ...others.filter(isTest));
     return out;
-  }, [keys, standalone, loose, inv, needle, grade, kind, tests, open]);
-  const page = usePage(items, `${needle}|${grade}|${kind}|${tests}`, true); // fixed at 10 rows, pager always shown
+  }, [keys, standalone, loose, inv, needle, grade, kind, tests, qsafe, open]);
+  const page = usePage(items, `${needle}|${grade}|${kind}|${tests}|${qsafe}`, true); // fixed at 10 rows, pager always shown
 
   const count = (f: (k: CryptoKey) => boolean) => keys.filter(f).length;
   const total = keys.length + loose.length;
@@ -409,6 +452,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
           <Dropdown label="Grade" value={grade} options={gradeOpts} onChange={setGrade} />
           <Dropdown label="Kind" value={kind} options={kindOpts} onChange={setKind} />
           {anyTest && <Switch label="Test material" on={tests} onChange={setTests} title="Show findings that only sit in test, tests or testdata directories, and libraries' own test keys" />}
+          {inv && <Switch label="Quantum safe" on={qsafe} onChange={setQsafe} title="Only keys built to resist a quantum computer: ML-DSA, SLH-DSA, ML-KEM and their composite forms, LMS, XMSS, and pre-standard schemes such as Falcon" />}
           <span className="spacer" />
           <span className="muted num" title="Keys and secrets; a trust store counts its certificates">{shown.toLocaleString()} of {total.toLocaleString()}</span>
         </div>
@@ -457,7 +501,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
               ))}
             </tbody>
           </table>
-          {items.length === 0 && <div className="empty">{total ? "Nothing matches these filters." :
+          {items.length === 0 && <div className="empty">{qsafe && total ? "No quantum-safe keys in this image." : total ? "Nothing matches these filters." :
             "No secrets, keys or certificates found."}</div>}
         </div>
         {items.length > 0 && page.pager}

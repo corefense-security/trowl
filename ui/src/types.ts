@@ -207,7 +207,8 @@ export interface CveSection {
 
 /** A crypto inventory grade. Flagged keys aren't weak today but aren't on the CNSA list either. */
 export type CryptoGrade = "broken" | "flagged" | "unknown" | "ok";
-export type CryptoKind = "private-key" | "module-signer" | "certificate" | "public-key" | "ssh-public-key";
+export type CryptoKind = "private-key" | "module-signer" | "certificate" | "certificate-request" | "pgp-public-key"
+  | "public-key" | "ssh-public-key" | "dh-parameters";
 
 /** One key in the crypto inventory, merged across every file it turns up in. */
 export interface CryptoKey {
@@ -241,6 +242,14 @@ export interface CryptoKey {
   }[];
   /** Set when the key is one a library ships for its own tests, naming whose. */
   known_test_key?: string | null;
+  /** Built to resist a quantum computer: the NIST post-quantum standards, their composite and pre-hash forms, LMS/XMSS and pre-standard schemes. Absent in older reports. */
+  quantum_safe?: boolean;
+  /** For OpenPGP keys. The fingerprint is SHA-1 for v4 keys, SHA-256 for v5 and v6. */
+  pgp?: { fingerprint: string; version: number; uid: string | null; subkey: boolean; created: string } | null;
+  /** An SSH key held on a FIDO security key. */
+  security_key?: boolean;
+  /** "PKCS#12" when the key came out of a keystore. */
+  keystore?: string | null;
   /** Every path is under a test, tests or testdata directory. */
   test_material: boolean;
   /** Also in a CA bundle, so counted under its trust store finding. */

@@ -82,6 +82,10 @@ type key struct {
 	secrets    map[string]bool     // hashes of the secrets.private-key findings for this key
 	stores     map[string]bool     // trust store bundles holding it, by content hash
 	embedded   map[string][]copyAt // binaries it is compiled into, every copy in each
+	pgp        *pgpInfo            // the first OpenPGP packet for this key, by path
+	pgpPath    string
+	sk         bool   // an SSH key held on a FIDO security key
+	keystore   string // "PKCS#12" when it came out of a keystore
 	signer     *Signer
 }
 
@@ -201,6 +205,13 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 	row.kinds[k.kind] = true
 	row.paths[imagePath] = true
 	row.encrypted = row.encrypted || k.encrypted
+	row.sk = row.sk || k.sk
+	if k.keystore != "" {
+		row.keystore = k.keystore
+	}
+	if k.pgp != nil && (row.pgp == nil || imagePath < row.pgpPath) {
+		row.pgp, row.pgpPath = k.pgp, imagePath
+	}
 	if k.cert != nil {
 		if row.cert == nil || imagePath < row.certPath {
 			row.cert, row.certPath = k.cert, imagePath
@@ -266,7 +277,7 @@ func anyList(xs []string) []any {
 }
 
 // kindOrder decides which kind a row shows when a key turns up as several.
-var kindOrder = []string{KindPrivate, KindModuleSigner, KindCert, KindPublic, KindSSHPublic}
+var kindOrder = []string{KindPrivate, KindModuleSigner, KindCert, KindCSR, KindPGPPublic, KindPublic, KindSSHPublic, KindDHParams}
 
 func (k *key) kind() string {
 	for _, kind := range kindOrder {
@@ -300,6 +311,22 @@ func (k *key) grade() Grade {
 }
 
 func (k *key) label() string { return Label(k.alg, k.bits, k.curve) }
+
+func (k *key) pgpObj() any {
+	if k.pgp == nil {
+		return nil
+	}
+	return pyjson.O("fingerprint", k.pgp.fingerprint, "version", k.pgp.version, "uid", orNil(k.pgp.uid),
+		"subkey", k.pgp.subkey, "created", k.pgp.created)
+}
+
+// noun is what a finding calls the row: DH parameters aren't a key.
+func (k *key) noun() string {
+	if k.kind() == KindDHParams {
+		return "DH parameters"
+	}
+	return "key"
+}
 
 func orNil[T comparable](v T) any {
 	var zero T
@@ -372,10 +399,11 @@ func (k *key) row(g Grade) *pyjson.Obj {
 	row := pyjson.O("id", k.id, "kind", k.kind(), "kinds", anyList(kinds), "alg", k.alg,
 		"bits", orNil(k.bits), "curve", orNil(k.curve), "label", k.label(),
 		"grade", g.Level, "rule", orNil(g.Rule), "why", orNil(g.Why), "note", orNil(g.Note),
-		"quantum_vulnerable", QuantumVulnerable(k.alg), "spki_sha256", orNil(k.spki),
+		"quantum_vulnerable", QuantumVulnerable(k.alg), "quantum_safe", QuantumSafe(k.alg), "spki_sha256", orNil(k.spki),
 		"paths", anyList(sortedKeys(k.paths)), "private_key", k.kinds[KindPrivate], "encrypted", k.encrypted,
 		"secret_sha256", anyList(sortedKeys(k.secrets)), "test_material", k.testMaterial(),
 		"trust_store", len(k.stores) > 0, "certificate", cert, "embedded", k.embeddedIn(),
+		"pgp", k.pgpObj(), "security_key", k.sk, "keystore", orNil(k.keystore),
 		"known_test_key", knownSource(k.id))
 	if k.signer != nil {
 		row.Set("signer", k.signer.Name)
@@ -445,9 +473,9 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 		switch g.Level {
 		case Broken:
 			findings = append(findings, model.Finding{Check: "crypto.weak-key", Path: first(k),
-				Title: "Weak key present in image: " + k.label(), Detail: g.Why, Evidence: k.evidence(g)})
+				Title: "Weak " + k.noun() + " present in image: " + k.label(), Detail: g.Why, Evidence: k.evidence(g)})
 		case Flagged:
-			title := "Flagged key in image: " + k.label()
+			title := "Flagged " + k.noun() + " in image: " + k.label()
 			if g.Note != "" {
 				title += " (" + g.Note + ")"
 			}

@@ -22,7 +22,51 @@ var (
 	oidXMSSMT    = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 35}
 	oidSigPrefix = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3} // ML-DSA and SLH-DSA live under here
 	oidKEMPrefix = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4}
+	oidDHX942    = asn1.ObjectIdentifier{1, 2, 840, 10046, 2, 1}     // dhpublicnumber, X9.42 domain parameters
+	oidDHPKCS3   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 3, 1} // dhKeyAgreement, PKCS #3 parameters
 )
+
+// Composite ML-DSA, each ML-DSA paired with a classical signature, from the IANA early
+// allocation of 2025-10-20 (draft-ietf-lamps-pq-composite-sigs). The arc is id-pkix 6.
+var compositeMLDSA = map[int]string{
+	37: "ML-DSA-44+RSA-2048-PSS", 38: "ML-DSA-44+RSA-2048-PKCS15", 39: "ML-DSA-44+Ed25519", 40: "ML-DSA-44+ECDSA-P-256",
+	41: "ML-DSA-65+RSA-3072-PSS", 42: "ML-DSA-65+RSA-3072-PKCS15", 43: "ML-DSA-65+RSA-4096-PSS", 44: "ML-DSA-65+RSA-4096-PKCS15",
+	45: "ML-DSA-65+ECDSA-P-256", 46: "ML-DSA-65+ECDSA-P-384", 47: "ML-DSA-65+ECDSA-brainpoolP256r1", 48: "ML-DSA-65+Ed25519",
+	49: "ML-DSA-87+ECDSA-P-384", 50: "ML-DSA-87+ECDSA-brainpoolP384r1", 51: "ML-DSA-87+Ed448", 52: "ML-DSA-87+RSA-3072-PSS",
+	53: "ML-DSA-87+RSA-4096-PSS", 54: "ML-DSA-87+ECDSA-P-521",
+}
+
+var oidPKIXAlgs = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6}
+
+// Pre-standard post-quantum schemes as oqs-provider encodes them (its ALGORITHMS.md). Each
+// arc belongs to one scheme, so a prefix names it. These OIDs may still change upstream.
+var preStandard = []struct {
+	arc  string
+	name string
+}{
+	{"1.3.9999.3.11", "Falcon-512"}, {"1.3.9999.3.14", "Falcon-1024"},
+	{"1.3.9999.3.16", "Falcon-padded-512"}, {"1.3.9999.3.19", "Falcon-padded-1024"},
+	{"1.3.9999.8.1", "MAYO-1"}, {"1.3.9999.8.2", "MAYO-2"}, {"1.3.9999.8.3", "MAYO-3"}, {"1.3.9999.8.5", "MAYO-5"},
+	{"1.3.6.1.4.1.62245.2.1", "CROSS"},
+	{"1.3.6.1.4.1.22554.2.14", "UOV"},
+	{"1.3.9999.10", "SNOVA"}, {"1.3.6.1.4.1.22554.2.11", "SNOVA"},
+	{"1.3.6.1.4.1.22554.2.12", "FAEST"},
+	{"1.3.6.1.4.1.22554.2.16", "SDitH"},
+	{"1.3.6.1.4.1.22554.2.19", "SQIsign"},
+	{"1.3.9999.11", "MQOM"},
+	{"1.3.6.1.4.1.22554.2.17", "QR-UOV"}, {"1.3.9999.15", "QR-UOV"},
+	{"1.3.6.1.4.1.42235.6", "P-384+ML-KEM-1024"},
+}
+
+// PreStandard says whether alg is a post-quantum scheme NIST hasn't standardised.
+func PreStandard(alg string) bool {
+	for _, p := range preStandard {
+		if p.name == alg {
+			return true
+		}
+	}
+	return false
+}
 
 // slhDSA names the parameter sets at 2.16.840.1.101.3.4.3.20 to .31, in arc order.
 var slhDSA = []string{
@@ -35,23 +79,59 @@ type curve struct {
 	bits int
 }
 
+// Named curves: NIST and SEC 2 (prime and binary), X9.62, Brainpool (RFC 5639, both the r1
+// and twisted t1 forms), ANSSI's FRP256v1 and China's SM2.
 var curves = map[string]curve{
-	"1.2.840.10045.3.1.1":   {"P-192", 192},
-	"1.3.132.0.33":          {"P-224", 224},
-	"1.2.840.10045.3.1.7":   {"P-256", 256},
-	"1.3.132.0.34":          {"P-384", 384},
-	"1.3.132.0.35":          {"P-521", 521},
-	"1.3.132.0.10":          {"secp256k1", 256},
-	"1.3.132.0.6":           {"secp112r1", 112},
-	"1.3.132.0.8":           {"secp160r1", 160},
-	"1.3.36.3.3.2.8.1.1.1":  {"brainpoolP160r1", 160},
-	"1.3.36.3.3.2.8.1.1.3":  {"brainpoolP192r1", 192},
-	"1.3.36.3.3.2.8.1.1.5":  {"brainpoolP224r1", 224},
-	"1.3.36.3.3.2.8.1.1.7":  {"brainpoolP256r1", 256},
-	"1.3.36.3.3.2.8.1.1.9":  {"brainpoolP320r1", 320},
-	"1.3.36.3.3.2.8.1.1.11": {"brainpoolP384r1", 384},
-	"1.3.36.3.3.2.8.1.1.13": {"brainpoolP512r1", 512},
-	"1.2.156.10197.1.301":   {"SM2", 256},
+	"1.2.840.10045.3.1.1":     {"P-192", 192},
+	"1.2.840.10045.3.1.2":     {"prime192v2", 192},
+	"1.2.840.10045.3.1.3":     {"prime192v3", 192},
+	"1.2.840.10045.3.1.4":     {"prime239v1", 239},
+	"1.2.840.10045.3.1.5":     {"prime239v2", 239},
+	"1.2.840.10045.3.1.6":     {"prime239v3", 239},
+	"1.3.132.0.33":            {"P-224", 224},
+	"1.2.840.10045.3.1.7":     {"P-256", 256},
+	"1.3.132.0.34":            {"P-384", 384},
+	"1.3.132.0.35":            {"P-521", 521},
+	"1.3.132.0.6":             {"secp112r1", 112},
+	"1.3.132.0.7":             {"secp112r2", 112},
+	"1.3.132.0.28":            {"secp128r1", 128},
+	"1.3.132.0.29":            {"secp128r2", 128},
+	"1.3.132.0.9":             {"secp160k1", 160},
+	"1.3.132.0.8":             {"secp160r1", 160},
+	"1.3.132.0.30":            {"secp160r2", 160},
+	"1.3.132.0.31":            {"secp192k1", 192},
+	"1.3.132.0.32":            {"secp224k1", 224},
+	"1.3.132.0.10":            {"secp256k1", 256},
+	"1.3.132.0.1":             {"sect163k1", 163},
+	"1.3.132.0.2":             {"sect163r1", 163},
+	"1.3.132.0.15":            {"sect163r2", 163},
+	"1.3.132.0.24":            {"sect193r1", 193},
+	"1.3.132.0.25":            {"sect193r2", 193},
+	"1.3.132.0.26":            {"sect233k1", 233},
+	"1.3.132.0.27":            {"sect233r1", 233},
+	"1.3.132.0.3":             {"sect239k1", 239},
+	"1.3.132.0.16":            {"sect283k1", 283},
+	"1.3.132.0.17":            {"sect283r1", 283},
+	"1.3.132.0.36":            {"sect409k1", 409},
+	"1.3.132.0.37":            {"sect409r1", 409},
+	"1.3.132.0.38":            {"sect571k1", 571},
+	"1.3.132.0.39":            {"sect571r1", 571},
+	"1.3.36.3.3.2.8.1.1.1":    {"brainpoolP160r1", 160},
+	"1.3.36.3.3.2.8.1.1.2":    {"brainpoolP160t1", 160},
+	"1.3.36.3.3.2.8.1.1.3":    {"brainpoolP192r1", 192},
+	"1.3.36.3.3.2.8.1.1.4":    {"brainpoolP192t1", 192},
+	"1.3.36.3.3.2.8.1.1.5":    {"brainpoolP224r1", 224},
+	"1.3.36.3.3.2.8.1.1.6":    {"brainpoolP224t1", 224},
+	"1.3.36.3.3.2.8.1.1.7":    {"brainpoolP256r1", 256},
+	"1.3.36.3.3.2.8.1.1.8":    {"brainpoolP256t1", 256},
+	"1.3.36.3.3.2.8.1.1.9":    {"brainpoolP320r1", 320},
+	"1.3.36.3.3.2.8.1.1.10":   {"brainpoolP320t1", 320},
+	"1.3.36.3.3.2.8.1.1.11":   {"brainpoolP384r1", 384},
+	"1.3.36.3.3.2.8.1.1.12":   {"brainpoolP384t1", 384},
+	"1.3.36.3.3.2.8.1.1.13":   {"brainpoolP512r1", 512},
+	"1.3.36.3.3.2.8.1.1.14":   {"brainpoolP512t1", 512},
+	"1.2.250.1.223.101.256.1": {"FRP256v1", 256},
+	"1.2.156.10197.1.301":     {"SM2", 256},
 }
 
 // gost names the Russian GOST signature algorithms, which GnuTLS and some OpenSSL builds carry.
@@ -77,6 +157,21 @@ func pqAlg(oid asn1.ObjectIdentifier) string {
 			return []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}[n-17]
 		case n >= 20 && n <= 31:
 			return "SLH-DSA-" + slhDSA[n-20]
+		case n >= 32 && n <= 34: // pre-hash, with SHA-512
+			return []string{"HashML-DSA-44", "HashML-DSA-65", "HashML-DSA-87"}[n-32]
+		case n >= 35 && n <= 46: // pre-hash, same order as the pure sets
+			return "HashSLH-DSA-" + slhDSA[n-35]
+		}
+	}
+	if len(oid) == len(oidPKIXAlgs)+1 && hasPrefix(oid, oidPKIXAlgs) {
+		if name, ok := compositeMLDSA[oid[len(oid)-1]]; ok {
+			return name
+		}
+	}
+	dotted := oid.String()
+	for _, p := range preStandard {
+		if dotted == p.arc || strings.HasPrefix(dotted, p.arc+".") {
+			return p.name
 		}
 	}
 	if len(oid) == len(oidKEMPrefix)+1 && hasPrefix(oid, oidKEMPrefix) {
@@ -180,7 +275,7 @@ func Label(alg string, bits int, curveName string) string {
 	switch {
 	case alg == "EC" && curveName != "":
 		return "EC " + curveName
-	case (alg == "RSA" || alg == "DSA") && bits > 0:
+	case (alg == "RSA" || alg == "DSA" || alg == "DH" || alg == "Elgamal") && bits > 0:
 		return fmt.Sprintf("%s-%d", alg, bits)
 	}
 	return alg
@@ -189,10 +284,27 @@ func Label(alg string, bits int, curveName string) string {
 // QuantumVulnerable reports whether Shor's algorithm breaks the key's family.
 func QuantumVulnerable(alg string) bool {
 	switch alg {
-	case "RSA", "DSA", "EC", "ECDSA", "Ed25519", "Ed448", "X25519", "X448", "SM2", "GOST R 34.10-2001", "GOST R 34.10-2012":
+	case "RSA", "DSA", "DH", "Elgamal", "EC", "ECDSA", "Ed25519", "Ed448", "X25519", "X448", "SM2",
+		"GOST R 34.10-2001", "GOST R 34.10-2012":
 		return true
 	}
 	return false
+}
+
+// QuantumSafe reports whether the key's family is built to resist a quantum computer: the NIST
+// post-quantum standards, their pre-hash and composite forms, stateful hash-based signatures,
+// and the pre-standard schemes. A composite stays safe while its ML-DSA or ML-KEM half holds.
+func QuantumSafe(alg string) bool {
+	for _, p := range []string{"ML-DSA-", "SLH-DSA-", "ML-KEM-", "HashML-DSA-", "HashSLH-DSA-"} {
+		if strings.HasPrefix(alg, p) {
+			return true
+		}
+	}
+	switch alg {
+	case "LMS", "XMSS", "XMSS^MT":
+		return true
+	}
+	return PreStandard(alg)
 }
 
 // sshAlgs maps SSH key type names to the inventory's names, for keys the ssh package can't

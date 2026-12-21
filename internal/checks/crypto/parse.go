@@ -32,6 +32,9 @@ const (
 	KindPublic       = "public-key"
 	KindSSHPublic    = "ssh-public-key"
 	KindModuleSigner = "module-signer"
+	KindCSR          = "certificate-request"
+	KindDHParams     = "dh-parameters"
+	KindPGPPublic    = "pgp-public-key"
 )
 
 // keyInfo is what one key, public key or certificate in a file tells us.
@@ -44,6 +47,9 @@ type keyInfo struct {
 	raw       []byte // hashed for an id when there's no SPKI
 	encrypted bool
 	cert      *certInfo
+	sk        bool     // an SSH key held on a FIDO security key
+	pgp       *pgpInfo // set for OpenPGP keys
+	keystore  string   // set for keys read out of a PKCS#12 file: its format
 }
 
 type certInfo struct {
@@ -109,6 +115,14 @@ func describeSPKI(der []byte) (alg string, bits int, curveName string, ok bool) 
 		return "Ed448", 448, "", true
 	case oid.Equal(oidX448):
 		return "X448", 448, "", true
+	case oid.Equal(oidDHX942), oid.Equal(oidDHPKCS3):
+		if p, _ := dhParams(params); p != nil {
+			return "DH", p.BitLen(), "", true
+		}
+		return "DH", 0, "", true
+	}
+	if g, ok := gost[oid.String()]; ok {
+		return g.name, g.bits, "", true
 	}
 	if pq := pqAlg(oid); pq != "" {
 		return pq, 0, "", true
@@ -256,6 +270,18 @@ func parsePKCS8(der []byte) keyInfo {
 			return k
 		}
 		return keyInfo{kind: KindPrivate, alg: "DSA", raw: der}
+	case oid.Equal(oidDHX942), oid.Equal(oidDHPKCS3):
+		k := keyInfo{kind: KindPrivate, alg: "DH", raw: der}
+		p, g := dhParams(p.Algo.Parameters.FullBytes)
+		var x *big.Int
+		if p != nil && g != nil {
+			k.bits = p.BitLen()
+			if _, err := asn1.Unmarshal(p8PrivateKey(der), &x); err == nil && x != nil {
+				// Like DSA, the private key is only x; the SPKI needs y = g^x mod p.
+				k.spki = dhSPKI(oid, pkcs8Params(der), new(big.Int).Exp(g, x, p))
+			}
+		}
+		return k
 	case oid.Equal(oidEd448):
 		return keyInfo{kind: KindPrivate, alg: "Ed448", bits: 448, raw: der}
 	case oid.Equal(oidX448):
@@ -276,6 +302,79 @@ func parsePKCS8(der []byte) keyInfo {
 		return keyInfo{kind: KindPrivate, alg: g.name, bits: g.bits, raw: der}
 	}
 	return keyInfo{kind: KindPrivate, alg: "unknown (" + oid.String() + ")", raw: der}
+}
+
+// dhParams reads p and g from DH domain parameters, PKCS #3 (p, g, l) or X9.42 (p, g, q, ...).
+// Both start with p and g.
+func dhParams(der []byte) (p, g *big.Int) {
+	var seq asn1.RawValue
+	if _, err := asn1.Unmarshal(der, &seq); err != nil || seq.Tag != asn1.TagSequence {
+		return nil, nil
+	}
+	rest, err := asn1.Unmarshal(seq.Bytes, &p)
+	if err != nil {
+		return nil, nil
+	}
+	if _, err := asn1.Unmarshal(rest, &g); err != nil {
+		return p, nil
+	}
+	return p, g
+}
+
+func p8PrivateKey(der []byte) []byte {
+	var k pkcs8
+	asn1.Unmarshal(der, &k)
+	return k.PrivateKey
+}
+
+func pkcs8Params(der []byte) []byte {
+	var k pkcs8
+	asn1.Unmarshal(der, &k)
+	return k.Algo.Parameters.FullBytes
+}
+
+// dhSPKI builds a DH SubjectPublicKeyInfo, which the standard library can't.
+func dhSPKI(oid asn1.ObjectIdentifier, params []byte, y *big.Int) []byte {
+	yDER, err := asn1.Marshal(y)
+	if err != nil {
+		return nil
+	}
+	der, err := asn1.Marshal(spkiASN{
+		Algorithm: pkix.AlgorithmIdentifier{Algorithm: oid, Parameters: asn1.RawValue{FullBytes: params}},
+		PublicKey: asn1.BitString{Bytes: yDER, BitLength: len(yDER) * 8},
+	})
+	if err != nil {
+		return nil
+	}
+	return der
+}
+
+// fromDHParams reads a "DH PARAMETERS" or "X9.42 DH PARAMETERS" block. Parameters aren't a
+// key, but a group under 2048 bits weakens every exchange made with it (Logjam).
+func fromDHParams(der []byte) (keyInfo, bool) {
+	p, _ := dhParams(der)
+	if p == nil {
+		return keyInfo{}, false
+	}
+	return keyInfo{kind: KindDHParams, alg: "DH", bits: p.BitLen(), raw: der}, true
+}
+
+// fromCSR reads the public key out of a PKCS #10 certificate request.
+func fromCSR(der []byte) (keyInfo, bool) {
+	var csr struct {
+		Info struct {
+			Version int
+			Subject asn1.RawValue
+			SPKI    asn1.RawValue
+			Attrs   asn1.RawValue `asn1:"optional,tag:0"`
+		}
+		SigAlg pkix.AlgorithmIdentifier
+		Sig    asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(der, &csr); err != nil {
+		return keyInfo{}, false
+	}
+	return fromSPKI(KindCSR, csr.Info.SPKI.FullBytes)
 }
 
 // readSSHString reads one length-prefixed string of the SSH wire format.
@@ -304,15 +403,18 @@ func fromSSHWire(kind string, wire []byte) (keyInfo, bool) {
 	if c, ok := pk.(*ssh.Certificate); ok {
 		pk = c.Key
 	}
+	sk := strings.HasPrefix(pk.Type(), "sk-") // held on a FIDO security key
 	cpk, ok := pk.(ssh.CryptoPublicKey)
 	if !ok {
-		return keyInfo{kind: kind, alg: sshAlg(pk.Type()), raw: wire}, true
+		return keyInfo{kind: kind, alg: sshAlg(pk.Type()), raw: wire, sk: sk}, true
 	}
 	der := marshalPublic(cpk.CryptoPublicKey())
 	if der == nil {
-		return keyInfo{kind: kind, alg: sshAlg(pk.Type()), raw: wire}, true
+		return keyInfo{kind: kind, alg: sshAlg(pk.Type()), raw: wire, sk: sk}, true
 	}
-	return fromSPKI(kind, der)
+	k, ok := fromSPKI(kind, der)
+	k.sk = sk
+	return k, ok
 }
 
 const opensshMagic = "openssh-key-v1\x00"
@@ -449,7 +551,7 @@ func parseCert(der []byte) (keyInfo, bool) {
 }
 
 // pemBegin finds BEGIN lines of any label; the matching END is found by hand, as in secrets.
-var pemBegin = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]+)-----`)
+var pemBegin = regexp.MustCompile(`-----BEGIN ([A-Z0-9. ]+)-----`)
 
 const pemMaxBlock = 64 * 1024
 
@@ -539,6 +641,10 @@ func fromPEM(blk pemBlock) (keyInfo, bool) {
 		return fromSPKI(KindPublic, marshalPublic(pub))
 	case blk.label == "CERTIFICATE" || blk.label == "X509 CERTIFICATE" || blk.label == "TRUSTED CERTIFICATE":
 		return parseCert(b.Bytes)
+	case blk.label == "CERTIFICATE REQUEST" || blk.label == "NEW CERTIFICATE REQUEST":
+		return fromCSR(b.Bytes)
+	case blk.label == "DH PARAMETERS" || blk.label == "X9.42 DH PARAMETERS":
+		return fromDHParams(b.Bytes)
 	}
 	return keyInfo{}, false
 }
@@ -600,8 +706,37 @@ func parseFile(imagePath string, data []byte) []keyInfo {
 	var out []keyInfo
 	blocks := pemBlocks(data)
 	for _, b := range blocks {
+		if strings.HasPrefix(b.label, "PGP ") && strings.HasSuffix(b.label, " KEY BLOCK") {
+			out = append(out, pgpArmored(b.text)...)
+			continue
+		}
 		if k, ok := fromPEM(b); ok {
 			out = append(out, k)
+		}
+	}
+	if len(blocks) == 0 && isPGPKeyring(data) {
+		out = append(out, pgpPackets(data, true)...)
+	}
+	if k, _, ok := gnupgKey(data); ok {
+		out = append(out, k)
+	}
+	if k, ok := dropbearKey(data); ok {
+		out = append(out, k)
+	}
+	out = append(out, jwkKeys(data)...)
+	out = append(out, ssh2PublicKeys(data)...)
+	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 {
+		if ks, ok := parsePFX(data); ok {
+			for _, k := range ks.keys {
+				k.keystore = "PKCS#12"
+				out = append(out, k)
+			}
+			if ks.protected {
+				// Nothing inside can be read, but the keystore is still a private key shipped.
+				out = append(out, keyInfo{kind: KindPrivate, alg: "unknown (encrypted PKCS#12)", raw: data,
+					encrypted: true, keystore: "PKCS#12"})
+			}
+			return out
 		}
 	}
 	out = append(out, puttyKeys(data)...)

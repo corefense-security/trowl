@@ -3,14 +3,18 @@ package secrets
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -284,4 +288,59 @@ func requireHash(t *testing.T, finding model.Finding, value []byte) {
 	if bytes.Contains([]byte(pyjson.Default(finding.Obj())), value) {
 		t.Error("finding contains the secret value")
 	}
+}
+
+// GnuPG agent keys, in the extended text form and the canonical one. A key whose secret half
+// lives on a smartcard ("shadowed") isn't a secret in the image.
+func TestGnuPGAgentKeys(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extended := "Created: 20260101T000000\nKey: (private-key (ecc (curve Ed25519)(flags eddsa)(q #40" +
+		hex.EncodeToString(pub) + "#)\n (d #" + hex.EncodeToString(priv.Seed()) + "#)))\n"
+	rows := scanText(t, "/root/.gnupg/private-keys-v1.d/A.key", extended)
+	if len(rows) != 1 || rows[0].Title != "Unencrypted GnuPG private key" || rows[0].Evidence.G("alg") != "Ed25519" ||
+		rows[0].Evidence.G("grade") != "flagged" {
+		t.Fatalf("extended: %+v", rows)
+	}
+
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := k.N.Bytes()
+	canonical := fmt.Sprintf("(21:protected-private-key(3:rsa(1:n%d:%s)(1:e3:\x01\x00\x01)(9:protected4:xxxx)))", len(n), n)
+	rows = scanText(t, "/root/.gnupg/private-keys-v1.d/B.key", canonical)
+	if len(rows) != 1 || rows[0].Title != "Encrypted GnuPG private key" || rows[0].Evidence.G("bits") != 2048 ||
+		rows[0].Evidence.G("encrypted") != true {
+		t.Fatalf("canonical: %+v", rows)
+	}
+
+	shadowed := fmt.Sprintf("(20:shadowed-private-key(3:rsa(1:n%d:%s)(1:e3:\x01\x00\x01)(8:shadowed5:t1-v1)))", len(n), n)
+	if rows := scanText(t, "/root/.gnupg/private-keys-v1.d/C.key", shadowed); len(rows) != 0 {
+		t.Errorf("a smartcard stub isn't a secret: %+v", rows)
+	}
+}
+
+// An armored OpenPGP private key block, with the strength of its secret key.
+func TestPGPPrivateBlock(t *testing.T) {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mpi := func(n *big.Int) []byte { return append([]byte{byte(n.BitLen() >> 8), byte(n.BitLen())}, n.Bytes()...) }
+	body := append([]byte{4, 0x60, 0, 0, 0, 1}, mpi(k.N)...)
+	body = append(body, mpi(big.NewInt(int64(k.E)))...)
+	body = append(body, 0) // S2K usage 0: unprotected
+	n := len(body) - 192
+	packet := append([]byte{0xc5, byte(n>>8) + 192, byte(n)}, body...)
+	armored := "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + base64.StdEncoding.EncodeToString(packet) +
+		"\n=AAAA\n-----END PGP PRIVATE KEY BLOCK-----\n"
+	rows := scanText(t, "/root/key.asc", armored)
+	if len(rows) != 1 || rows[0].Title != "Unencrypted PGP private key" || rows[0].Evidence.G("alg") != "RSA" ||
+		rows[0].Evidence.G("bits") != 2048 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	requireHash(t, rows[0], bytes.TrimSpace([]byte(armored)))
 }

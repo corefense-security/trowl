@@ -1,6 +1,6 @@
 # Grades for the crypto inventory. Rules are tried top to bottom and the first match wins.
 #
-#   alg       key algorithm names (RSA, DSA, EC, Ed25519, ML-DSA-65, ...). Shell patterns work.
+#   alg       key algorithm names (RSA, DSA, DH, EC, Ed25519, ML-DSA-65, ...). Shell patterns work.
 #   curve     EC curve names, for alg EC
 #   min_bits  smallest key size the rule covers
 #   max_bits  largest key size the rule covers
@@ -28,9 +28,21 @@ keys:
     grade: broken
     why: Elliptic curves under 224 bits give less than 112 bits of security
     ref: NIST SP 800-131A
+  - id: dh-under-2048
+    alg: [DH]
+    max_bits: 2047
+    grade: broken
+    why: Diffie-Hellman groups under 2048 bits are within reach of precomputation (Logjam)
+    ref: NIST SP 800-131A
+  - id: elgamal-under-2048
+    alg: [Elgamal]
+    max_bits: 2047
+    grade: broken
+    why: Elgamal keys under 2048 bits are within reach of discrete-log attacks
+    ref: NIST SP 800-131A
 
   - id: nsa-2026-12
-    alg: [RSA]
+    alg: [RSA, DH]
     max_bits: 3071
     grade: flagged
     why: not on the CNSA 1.0/2.0 list per NSA advisory of 2026-12-02
@@ -53,13 +65,20 @@ keys:
     min_bits: 3072
     grade: ok
     ref: CNSA 1.0
+  - id: cnsa-dh
+    alg: [DH]
+    min_bits: 3072
+    grade: ok
+    ref: CNSA 1.0
   - id: cnsa-ec
     alg: [EC]
     curve: [P-384, P-521]
     grade: ok
     ref: CNSA 1.0
+  # Composite ML-DSA (ML-DSA-65+ECDSA-P-384 and the like) is named from its ML-DSA half, so
+  # it lands here too: it holds while either half does.
   - id: pq-signature
-    alg: ["ML-DSA-*", "SLH-DSA-*"]
+    alg: ["ML-DSA-*", "SLH-DSA-*", "HashML-DSA-*", "HashSLH-DSA-*"]
     grade: ok
     ref: FIPS 204, FIPS 205
   - id: pq-kem
@@ -70,6 +89,11 @@ keys:
     alg: [LMS, XMSS, "XMSS^MT"]
     grade: ok
     ref: NIST SP 800-208
+  - id: pre-standard
+    alg: ["Falcon-*", "MAYO-*", CROSS, UOV, SNOVA, FAEST, SDitH, SQIsign, MQOM, QR-UOV, "P-384+ML-KEM-1024"]
+    grade: flagged
+    why: built to resist quantum computers, but not a NIST standard yet, and its encoding may still change
+    ref: oqs-provider
 
   # Anything left (P-224, Ed448, X25519, brainpool 384 and 512, ...) works today but isn't on
   # the CNSA list either.

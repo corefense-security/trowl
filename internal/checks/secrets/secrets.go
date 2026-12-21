@@ -32,6 +32,31 @@ var putty = regexp.MustCompile(`PuTTY-User-Key-File-\d: [\w-]+\r?\nEncryption: (
 var puttyEnd = regexp.MustCompile(`(?m)^Private-(?:MAC|Hash): [0-9a-fA-F]+\r?$`)
 var privateKeyJSON = regexp.MustCompile(`"private_key"\s*:\s*("-----BEGIN)`)
 
+var (
+	pgpBegin = []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----")
+	pgpEnd   = []byte("-----END PGP PRIVATE KEY BLOCK-----")
+)
+
+// pgpPrivateBlocks finds armored PGP private key blocks, each at most 64 KiB.
+func pgpPrivateBlocks(data []byte) [][2]int {
+	var out [][2]int
+	for pos := 0; ; {
+		i := bytes.Index(data[pos:], pgpBegin)
+		if i < 0 {
+			return out
+		}
+		start := pos + i
+		window := data[start:min(len(data), start+64<<10)]
+		j := bytes.Index(window, pgpEnd)
+		if j < 0 {
+			pos = start + len(pgpBegin)
+			continue
+		}
+		out = append(out, [2]int{start, start + j + len(pgpEnd)})
+		pos = start + j + len(pgpEnd)
+	}
+}
+
 type token struct {
 	check, title string
 	re           *regexp.Regexp
@@ -115,6 +140,51 @@ func pemMatches(data []byte) []pemMatch {
 		pos = start + 1
 	}
 	return out
+}
+
+// wholeFileKeys reports secret keys that make up a whole binary file: an OpenPGP secret
+// keyring, a PKCS #12 keystore, or a GnuPG agent key. The hash covers the file.
+func wholeFileKeys(imagePath string, data []byte) []model.Finding {
+	finding := func(title string, encrypted bool, info cryptocheck.Info, ok bool, detail string) []model.Finding {
+		ev := pyjson.O("offset", 0, "encrypted", encrypted, "embedded", false)
+		setHash(data, ev)
+		setStrength(imagePath, info, ok, ev)
+		return []model.Finding{{Check: "secrets.private-key", Path: imagePath, Title: title, Detail: detail, Evidence: ev}}
+	}
+	if cryptocheck.IsPGPSecretKeyring(data) {
+		info, encrypted, ok := cryptocheck.PGPSecret(data)
+		word := "Unencrypted"
+		if encrypted {
+			word = "Encrypted"
+		}
+		return finding(word+" PGP secret keyring", encrypted, info, ok, "")
+	}
+	if len(data) > 0 && data[0] == 0x30 {
+		if info, hasKey, protected, ok := cryptocheck.DescribePFX(data); ok {
+			switch {
+			case protected:
+				return finding("Password-protected PKCS#12 keystore", true, cryptocheck.Info{}, false,
+					"Its contents can't be read without the password, which may well ship alongside it.")
+			case hasKey:
+				return finding("Unprotected PKCS#12 keystore", false, info, true,
+					"The keystore opens with an empty password, so its private key is as good as in the clear.")
+			}
+		}
+	}
+	if info, ok := cryptocheck.DescribeDropbear(data); ok {
+		return finding("Unencrypted Dropbear private key", false, info, true, "")
+	}
+	if info, ok := cryptocheck.DescribeJWK(data); ok {
+		return finding("Private key in a JSON Web Key", false, info, true, "")
+	}
+	if info, protected, ok := cryptocheck.DescribeGnuPG(data); ok {
+		word := "Unencrypted"
+		if protected {
+			word = "Encrypted"
+		}
+		return finding(word+" GnuPG private key", protected, info, true, "")
+	}
+	return nil
 }
 
 // embeddedKeys reports the private keys compiled into a binary. The hash covers the key's bytes
@@ -224,6 +294,20 @@ func ScanFile(imagePath, real string) []model.Finding {
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
 			Title: word + " PuTTY private key", Evidence: ev})
 	}
+	for _, loc := range pgpPrivateBlocks(data) {
+		block := data[loc[0]:loc[1]]
+		info, encrypted, ok := cryptocheck.PGPSecret(block)
+		word := "Unencrypted"
+		if encrypted {
+			word = "Encrypted"
+		}
+		ev := pyjson.O("offset", loc[0], "encrypted", encrypted, "embedded", false)
+		setHash(block, ev)
+		setStrength(imagePath, info, ok, ev)
+		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
+			Title: word + " PGP private key", Evidence: ev})
+	}
+	findings = append(findings, wholeFileKeys(imagePath, data)...)
 	for _, t := range tokens {
 		for _, loc := range t.re.FindAllIndex(data, -1) {
 			ev := pyjson.O("offset", loc[0])
