@@ -27,8 +27,16 @@ type sexp struct {
 	isList bool
 }
 
+// Agent keys nest a few levels deep. Anything deeper isn't one, and recursion must stop somewhere.
+const sexpMaxDepth = 32
+
 // sexpParse reads one expression, in canonical or advanced syntax, from b.
-func sexpParse(b []byte) (sexp, []byte, bool) {
+func sexpParse(b []byte) (sexp, []byte, bool) { return sexpAt(b, 0) }
+
+func sexpAt(b []byte, depth int) (sexp, []byte, bool) {
+	if depth > sexpMaxDepth {
+		return sexp{}, nil, false
+	}
 	b = bytes.TrimLeft(b, " \t\r\n")
 	if len(b) == 0 {
 		return sexp{}, nil, false
@@ -47,7 +55,7 @@ func sexpParse(b []byte) (sexp, []byte, bool) {
 			}
 			var child sexp
 			var ok bool
-			if child, b, ok = sexpParse(b); !ok {
+			if child, b, ok = sexpAt(b, depth+1); !ok {
 				return sexp{}, nil, false
 			}
 			e.list = append(e.list, child)

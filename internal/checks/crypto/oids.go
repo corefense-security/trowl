@@ -13,6 +13,7 @@ var (
 	oidRSAPSS    = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 10}
 	oidDSA       = asn1.ObjectIdentifier{1, 2, 840, 10040, 4, 1}
 	oidEC        = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+	oidSM2       = asn1.ObjectIdentifier{1, 2, 156, 10197, 1, 301} // OpenSSL 3.0 names SM2 keys by their curve
 	oidX25519    = asn1.ObjectIdentifier{1, 3, 101, 110}
 	oidX448      = asn1.ObjectIdentifier{1, 3, 101, 111}
 	oidEd25519   = asn1.ObjectIdentifier{1, 3, 101, 112}

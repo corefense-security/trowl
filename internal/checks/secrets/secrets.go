@@ -22,11 +22,12 @@ import (
 
 const maxBytes = 4 * 1024 * 1024
 
-// pemBegin matches the BEGIN line. The matching END line (same kind, within 8192 bytes) is found
+// pemBegin matches the BEGIN line. The matching END line (same kind, within pemMaxBody) is found
 // by hand because Go's regexp has no backreferences.
 var pemBegin = regexp.MustCompile(`-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED |ED25519 )?PRIVATE KEY)-----`)
 
-const pemMaxBody = 8192
+// As long as crypto accepts: every private key it inventories also gets its finding here.
+const pemMaxBody = 64 << 10
 
 var putty = regexp.MustCompile(`PuTTY-User-Key-File-\d: [\w-]+\r?\nEncryption: ([\w-]+)`)
 var puttyEnd = regexp.MustCompile(`(?m)^Private-(?:MAC|Hash): [0-9a-fA-F]+\r?$`)
@@ -116,7 +117,7 @@ type pemMatch struct {
 	body       []byte
 }
 
-// pemMatches mirrors finditer over -----BEGIN (KIND)-----([\s\S]{0,8192}?)-----END \1-----.
+// pemMatches finds each -----BEGIN (KIND)----- with its -----END KIND----- within pemMaxBody.
 func pemMatches(data []byte) []pemMatch {
 	var out []pemMatch
 	pos := 0
@@ -228,8 +229,10 @@ func embeddedKeys(imagePath, real string) []model.Finding {
 	return out
 }
 
-func ScanFile(imagePath, real string) []model.Finding {
-	var findings []model.Finding
+// ScanFile finds the secrets in one file. A file that trips a bug in a parser keeps whatever was
+// found before it, and the scan goes on.
+func ScanFile(imagePath, real string) (findings []model.Finding) {
+	defer func() { recover() }()
 	var hostKey *pyjson.Obj
 	if hostKeyPaths.MatchString(imagePath) {
 		hostKey = pyjson.New()

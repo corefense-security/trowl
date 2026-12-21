@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/corefense-security/trowl/internal/pyjson"
@@ -120,6 +122,12 @@ func TestPKCS12InBinary(t *testing.T) {
 		if !labels[want] {
 			t.Errorf("open keystore: no %s in %v", want, labels)
 		}
+	}
+	// Read from disk too: the window logic must keep every item at the keystore's offset.
+	path := filepath.Join(t.TempDir(), "agent")
+	os.WriteFile(path, elfOf(3, open), 0o644)
+	if disk, _ := ScanELF(path); len(disk) != len(got) {
+		t.Errorf("ScanELF found %d keystore items, EmbeddedKeys %d", len(disk), len(got))
 	}
 	got = EmbeddedKeys(elfOf(3, locked))
 	if len(got) != 1 || !got[0].Encrypted || got[0].key.alg != "unknown (encrypted PKCS#12)" {

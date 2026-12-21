@@ -70,8 +70,8 @@ func GradeKey(alg string, bits int, curveName string) Grade {
 	switch {
 	case alg == "" || len(alg) >= 7 && alg[:7] == "unknown":
 		return Grade{Level: Unknown, Why: "algorithm not readable"}
-	case (alg == "RSA" || alg == "EC") && bits == 0:
-		// An RSA key we couldn't open, or a curve we don't know: no size to judge.
+	case (alg == "RSA" || alg == "EC" || alg == "DH" || alg == "Elgamal") && bits == 0:
+		// A key we couldn't open, or a curve we don't know: no size to judge.
 		return Grade{Level: Unknown, Why: "key size not readable"}
 	}
 	for _, r := range policy.Keys {

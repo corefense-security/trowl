@@ -98,7 +98,7 @@ func describeSPKI(der []byte) (alg string, bits int, curveName string, ok bool) 
 			return "DSA", 0, "", true
 		}
 		return "DSA", p.P.BitLen(), "", true
-	case oid.Equal(oidEC):
+	case oid.Equal(oidEC), oid.Equal(oidSM2):
 		var named asn1.ObjectIdentifier
 		if _, err := asn1.Unmarshal(params, &named); err != nil {
 			return "EC", 0, "explicit parameters", true
@@ -136,7 +136,20 @@ func fromSPKI(kind string, der []byte) (keyInfo, bool) {
 	if !ok {
 		return keyInfo{}, false
 	}
-	return keyInfo{kind: kind, alg: alg, bits: bits, curve: c, spki: der, raw: der}, true
+	return keyInfo{kind: kind, alg: alg, bits: bits, curve: c, spki: sameSPKI(der), raw: der}, true
+}
+
+// sameSPKI rewrites an SM2 key named by its curve OID the usual way (id-ecPublicKey, curve as
+// parameter), for its id to match the same key written by another encoder.
+func sameSPKI(der []byte) []byte {
+	var s spkiASN
+	if _, err := asn1.Unmarshal(der, &s); err != nil || !s.Algorithm.Algorithm.Equal(oidSM2) {
+		return der
+	}
+	if spki := ecSPKI(oidSM2, s.PublicKey.Bytes); spki != nil {
+		return spki
+	}
+	return der
 }
 
 // marshalPublic encodes a public key as an SPKI. The standard library has no DSA encoder,
@@ -251,7 +264,7 @@ func parsePKCS8(der []byte) keyInfo {
 	}
 	oid := p.Algo.Algorithm
 	switch {
-	case oid.Equal(oidEC):
+	case oid.Equal(oidEC), oid.Equal(oidSM2):
 		var named asn1.ObjectIdentifier
 		asn1.Unmarshal(p.Algo.Parameters.FullBytes, &named)
 		k := parseSEC1(p.PrivateKey, named)
@@ -262,7 +275,7 @@ func parsePKCS8(der []byte) keyInfo {
 		var x *big.Int
 		if _, err := asn1.Unmarshal(p.Algo.Parameters.FullBytes, &params); err == nil && params.P != nil {
 			k := keyInfo{kind: KindPrivate, alg: "DSA", bits: params.P.BitLen(), raw: der}
-			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && x != nil {
+			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(params.P) && inRange(x, params.P) && params.G != nil {
 				// PKCS#8 keeps only x, work out y = g^x mod p for the SPKI.
 				y := new(big.Int).Exp(params.G, x, params.P)
 				k.spki = marshalPublic(&dsa.PublicKey{Parameters: dsa.Parameters{P: params.P, Q: params.Q, G: params.G}, Y: y})
@@ -272,13 +285,14 @@ func parsePKCS8(der []byte) keyInfo {
 		return keyInfo{kind: KindPrivate, alg: "DSA", raw: der}
 	case oid.Equal(oidDHX942), oid.Equal(oidDHPKCS3):
 		k := keyInfo{kind: KindPrivate, alg: "DH", raw: der}
-		p, g := dhParams(p.Algo.Parameters.FullBytes)
+		params := p.Algo.Parameters.FullBytes
+		mod, g := dhParams(params)
 		var x *big.Int
-		if p != nil && g != nil {
-			k.bits = p.BitLen()
-			if _, err := asn1.Unmarshal(p8PrivateKey(der), &x); err == nil && x != nil {
+		if mod != nil && g != nil {
+			k.bits = mod.BitLen()
+			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(mod) && inRange(x, mod) {
 				// Like DSA, the private key is only x; the SPKI needs y = g^x mod p.
-				k.spki = dhSPKI(oid, pkcs8Params(der), new(big.Int).Exp(g, x, p))
+				k.spki = dhSPKI(oid, params, new(big.Int).Exp(g, x, mod))
 			}
 		}
 		return k
@@ -323,30 +337,14 @@ func parsePKCS8(der []byte) keyInfo {
 // dhParams reads p and g from DH domain parameters, PKCS #3 (p, g, l) or X9.42 (p, g, q, ...).
 // Both start with p and g.
 func dhParams(der []byte) (p, g *big.Int) {
-	var seq asn1.RawValue
-	if _, err := asn1.Unmarshal(der, &seq); err != nil || seq.Tag != asn1.TagSequence {
+	ints := derInts(der)
+	switch len(ints) {
+	case 0:
 		return nil, nil
+	case 1:
+		return ints[0], nil
 	}
-	rest, err := asn1.Unmarshal(seq.Bytes, &p)
-	if err != nil {
-		return nil, nil
-	}
-	if _, err := asn1.Unmarshal(rest, &g); err != nil {
-		return p, nil
-	}
-	return p, g
-}
-
-func p8PrivateKey(der []byte) []byte {
-	var k pkcs8
-	asn1.Unmarshal(der, &k)
-	return k.PrivateKey
-}
-
-func pkcs8Params(der []byte) []byte {
-	var k pkcs8
-	asn1.Unmarshal(der, &k)
-	return k.Algo.Parameters.FullBytes
+	return ints[0], ints[1]
 }
 
 // dhSPKI builds a DH SubjectPublicKeyInfo, which the standard library can't.
@@ -375,18 +373,21 @@ func fromDHParams(der []byte) (keyInfo, bool) {
 	return keyInfo{kind: KindDHParams, alg: "DH", bits: p.BitLen(), raw: der}, true
 }
 
+// csrASN is a PKCS #10 certificate request.
+type csrASN struct {
+	Info struct {
+		Version int
+		Subject asn1.RawValue
+		SPKI    asn1.RawValue
+		Attrs   asn1.RawValue `asn1:"optional,tag:0"`
+	}
+	SigAlg pkix.AlgorithmIdentifier
+	Sig    asn1.BitString
+}
+
 // fromCSR reads the public key out of a PKCS #10 certificate request.
 func fromCSR(der []byte) (keyInfo, bool) {
-	var csr struct {
-		Info struct {
-			Version int
-			Subject asn1.RawValue
-			SPKI    asn1.RawValue
-			Attrs   asn1.RawValue `asn1:"optional,tag:0"`
-		}
-		SigAlg pkix.AlgorithmIdentifier
-		Sig    asn1.BitString
-	}
+	var csr csrASN
 	if _, err := asn1.Unmarshal(der, &csr); err != nil {
 		return keyInfo{}, false
 	}
@@ -470,7 +471,10 @@ func parseOpenSSH(der []byte) keyInfo {
 func parsePrivatePEM(label string, b *pem.Block) keyInfo {
 	if strings.Contains(b.Headers["Proc-Type"], "ENCRYPTED") {
 		// Old-style OpenSSL encryption hides everything but the algorithm in the label.
-		alg := strings.TrimSuffix(label, " PRIVATE KEY")
+		alg := map[string]string{"RSA PRIVATE KEY": "RSA", "EC PRIVATE KEY": "EC", "DSA PRIVATE KEY": "DSA"}[label]
+		if alg == "" {
+			alg = "unknown (encrypted)"
+		}
 		return keyInfo{kind: KindPrivate, alg: alg, encrypted: true, raw: b.Bytes}
 	}
 	switch label {

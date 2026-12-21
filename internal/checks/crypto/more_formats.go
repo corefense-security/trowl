@@ -239,13 +239,14 @@ func ssh2PublicKeys(data []byte) []keyInfo {
 		if i < 0 {
 			return out
 		}
-		j := strings.Index(text[i:], end)
+		body := i + len(begin)
+		j := strings.Index(text[body:], end)
 		if j < 0 {
 			return out
 		}
 		var b64 strings.Builder
 		cont := false
-		for _, line := range strings.Split(text[i+len(begin):i+j], "\n") {
+		for _, line := range strings.Split(text[body:body+j], "\n") {
 			line = strings.TrimSpace(line)
 			// A header line has a colon; a trailing backslash continues it onto the next line.
 			if cont || strings.Contains(line, ":") {
@@ -259,7 +260,7 @@ func ssh2PublicKeys(data []byte) []keyInfo {
 				out = append(out, k)
 			}
 		}
-		text = text[i+j+len(end):]
+		text = text[body+j+len(end):]
 	}
 }
 

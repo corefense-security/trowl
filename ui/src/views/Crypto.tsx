@@ -61,7 +61,7 @@ function Flags({ k }: { k: CryptoKey }) {
   if (k.embedded?.length) tags.push(["In binary", k.private_key
     ? "Compiled into a binary, anyone with the firmware can extract it"
     : "Compiled into a binary, replacing it takes a new build"]);
-  if (k.keystore) tags.push([k.keystore, "Read out of a keystore file"]);
+  if (k.keystore) tags.push([k.keystore, "Read out of a keystore"]);
   if (k.security_key) tags.push(["Security key", "The private half lives on a FIDO security key, not in the image"]);
   if (k.pgp?.subkey) tags.push(["Subkey", "An OpenPGP subkey of the primary key with the same user id"]);
   if (k.known_test_key) tags.push(["Known test key", `${k.known_test_key}: published with the library's source, it exposes nothing`]);
@@ -173,18 +173,19 @@ function ByAlgorithm({ keys, inStores }: { keys: CryptoKey[]; inStores: number }
 }
 
 type SecretEv = {
-  key_id?: string; sha256?: string; test_material?: boolean;
+  key_id?: string; sha256?: string; test_material?: boolean; offset?: number;
   alg?: string; bits?: number | null; curve?: string | null; grade?: CryptoGrade;
 };
 
 /** Findings about a key. Tokens can sit in the same file as a key, but they aren't about it. */
 const KEY_CHECKS = new Set(["secrets.private-key", "secrets.private-key-json", "secrets.baked-host-key"]);
 
-/** "aws-access-key" reads as "Aws access key" in the Kind column. */
-function secretKind(f: Finding) {
-  const s = f.check.replace(/^secrets\./, "").replace(/-/g, " ");
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
+const SECRET_KIND: Record<string, string> = {
+  "secrets.private-key": "Private key", "secrets.private-key-json": "Private key in JSON", "secrets.baked-host-key": "Baked host key",
+};
+
+/** The Kind column: a key finding by its check, a token by its title ("AWS access key ID"). */
+const secretKind = (f: Finding) => SECRET_KIND[f.check] ?? f.title;
 
 /** The key a secret finding is about: by key id, or by path for a host key finding that carries none. */
 function keyOf(f: Finding, byId: Map<string, CryptoKey>, keys: CryptoKey[]) {
@@ -209,11 +210,12 @@ function SecretSheet({ f, onClose }: { f: Finding; onClose: () => void }) {
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(ev) => ev.stopPropagation()} role="dialog" aria-label={f.title}>
         <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
-        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{secretKind(f)}</div>
+        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{SECRET_KIND[f.check] ?? "Token"}</div>
         <h3>{f.title}</h3>
         <h4>Details</h4>
         <div className="kv">
           <span>Path</span><code className="vs">{f.path}</code>
+          {e.offset != null && <><span>Offset</span><span className="num">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span></>}
           {f.detail && <><span>Detail</span><span>{f.detail}</span></>}
           {e.grade && <><span>Grade</span><span><GradeLabel g={e.grade} /></span></>}
           {e.alg && <><span>Key</span><span>{e.alg}{e.curve || e.bits ? ` · ${size({ bits: e.bits ?? null, curve: e.curve ?? null, approximate: false })}` : ""}</span></>}
@@ -299,7 +301,7 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
               <span>File offset</span><span className="num" title="Bytes from the start of the file">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span>
               {e.section && <><span>Section</span><span className="num"><code>{e.section}</code> + 0x{(e.section_offset ?? 0).toString(16)}</span></>}
               <span>Length</span><span className="num">{e.length.toLocaleString()} bytes, {e.format}</span>
-              <span>SHA-256</span><code className="vs" title="SHA-256 of the key's bytes at this offset">{e.sha256}</code>
+              <span>SHA-256</span><code className="vs" title="SHA-256 of the bytes at this offset">{e.sha256}</code>
             </div>
           ))}
         </>)}
@@ -432,7 +434,17 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     ...(Object.keys(KIND) as CryptoKind[]).map((x) => ({ value: x, label: KIND[x], n: count((k) => k.kind === x) })).filter((o) => o.n > 0),
     ...(loose.length ? [{ value: "secret", label: "Other secret", n: loose.length }] : [])];
   const toggle = (sha: string) => setOpen((o) => { const n = new Set(o); if (n.has(sha)) n.delete(sha); else n.add(sha); return n; });
-  const shown = items.reduce((n, it) => n + (it.t === "store" ? it.members.length : it.t === "key" && it.store ? 0 : 1), 0);
+  // Distinct keys and secrets: a root in two trust stores counts once, as it does in the total.
+  const shown = useMemo(() => {
+    const ids = new Set<string>();
+    let n = 0;
+    for (const it of items) {
+      if (it.t === "secret") n++;
+      else if (it.t === "key") ids.add(it.k.id);
+      else for (const k of it.members) ids.add(k.id);
+    }
+    return n + ids.size;
+  }, [items]);
   // An open trust store can run past a page. Its later pages start with a reminder of whose members they are.
   const lead = page.rows[0];
   const continued = lead?.t === "key" ? lead.store : undefined;

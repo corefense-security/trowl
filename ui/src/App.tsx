@@ -70,8 +70,10 @@ export default function App({ initial, error }: { initial: Report | null; error?
   const needsImage = { off: "Needs image", why: "SBOM-only scan: pass an image to run this check" };
   const secretCount = report.findings.filter((f) => f.check.startsWith("secrets.")).length;
   // Secrets and broken keys are the ones to look at; flagged keys only show on the page. A broken
-  // private key is already counted as a secret, and trust store members are counted on their own.
-  const brokenKeys = report.crypto_inventory?.keys.filter((k) => k.grade === "broken" && !k.private_key && !k.trust_store).length ?? 0;
+  // private key is already counted as a secret, and trust store members and libraries' own test
+  // keys are counted on their own.
+  const brokenKeys = report.crypto_inventory?.keys.filter((k) => k.grade === "broken" && !k.private_key && !k.trust_store &&
+    !k.known_test_key).length ?? 0;
   const cryptoBadge = secretCount + brokenKeys;
   const binaries = report.binaries.filter((b) => b.kind === "executable" || b.kind === "library").length;
   // `off` is the sidebar note for a page with nothing to show. `why` is its tooltip.

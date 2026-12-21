@@ -118,6 +118,9 @@ func scanELF(path string) ([]EmbeddedKey, string, error) {
 	buf := make([]byte, min(size, elfWindow))
 	sum := sha256.New()
 	var out []EmbeddedKey
+	// Where objects found in earlier windows end. One starting before that is nested in one of
+	// them. A keystore's items share an offset, so only earlier windows' objects count.
+	claimed := int64(0)
 	for base := int64(0); base < size; base += elfWindow - elfOverlap {
 		n, err := f.ReadAt(buf, base)
 		if err != nil && err != io.EOF {
@@ -129,6 +132,7 @@ func scanELF(path string) ([]EmbeddedKey, string, error) {
 		} else {
 			sum.Write(buf[:elfWindow-elfOverlap]) // the overlap is hashed with the next window
 		}
+		before := claimed
 		for _, e := range embeddedKeys(buf[:n]) {
 			// A key starting in the overlap is left for the next window, which sees it whole.
 			if !last && e.Offset >= elfWindow-elfOverlap {
@@ -136,6 +140,10 @@ func scanELF(path string) ([]EmbeddedKey, string, error) {
 			}
 			e.Offset += base
 			e.End += base
+			if e.Offset < before {
+				continue
+			}
+			claimed = max(claimed, e.End)
 			e.Raw = append([]byte(nil), e.Raw...)
 			out = append(out, e)
 		}
@@ -322,13 +330,10 @@ func publicMatches(sec1 []byte, priv *ecdsa.PrivateKey) bool {
 	return bytes.Equal(stored, elliptic.Marshal(priv.Curve, priv.X, priv.Y))
 }
 
-// validDSA checks a DSA key's y = g^x mod p.
+// validDSA checks a DSA key's y = g^x mod p, on a group dsaGroup accepts.
 func validDSA(der []byte) bool {
-	var k struct {
-		Version       int
-		P, Q, G, Y, X *big.Int
-	}
-	if _, err := asn1.Unmarshal(der, &k); err != nil || k.P == nil || k.G == nil || k.X == nil || k.Y == nil {
+	var k opensslDSAKey
+	if _, err := asn1.Unmarshal(der, &k); err != nil || !dsaGroup(k.P, k.Q, k.G) || !inRange(k.X, k.Q) || k.Y == nil {
 		return false
 	}
 	pub := dsa.PublicKey{Parameters: dsa.Parameters{P: k.P, Q: k.Q, G: k.G}, Y: k.Y}

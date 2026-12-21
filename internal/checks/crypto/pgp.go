@@ -272,6 +272,7 @@ func pgpKey(body []byte, secret bool) (keyInfo, bool) {
 	var created uint32
 	var algo byte
 	var material []byte
+	start := 6 // where the key material begins
 	switch version {
 	case 4:
 		created, algo, material = binary.BigEndian.Uint32(body[1:5]), body[5], body[6:]
@@ -284,11 +285,13 @@ func pgpKey(body []byte, secret bool) (keyInfo, bool) {
 			return keyInfo{}, false
 		}
 		created, algo, material = binary.BigEndian.Uint32(body[1:5]), body[5], body[10:10+n]
+		start = 10
 	case 2, 3:
 		if len(body) < 8 {
 			return keyInfo{}, false
 		}
 		created, algo, material = binary.BigEndian.Uint32(body[1:5]), body[7], body[8:]
+		start = 8
 	default:
 		return keyInfo{}, false
 	}
@@ -296,7 +299,7 @@ func pgpKey(body []byte, secret bool) (keyInfo, bool) {
 	if !ok {
 		return keyInfo{}, false
 	}
-	pubEnd := len(body) - len(material) + used
+	pubEnd := start + used
 	pub := body[:pubEnd]
 	info := &pgpInfo{version: version, created: time.Unix(int64(created), 0).UTC().Format("2006-01-02")}
 	switch version {

@@ -226,7 +226,7 @@ export interface CryptoKey {
   rule: string | null;
   why: string | null;
   note: string | null;
-  /** RSA and elliptic curve keys fall to a large quantum computer. An attribute, not a finding. */
+  /** RSA, DSA, DH, Elgamal, GOST and elliptic curve keys fall to a large quantum computer. An attribute, not a finding. */
   quantum_vulnerable: boolean;
   spki_sha256: string | null;
   paths: string[];
@@ -234,9 +234,9 @@ export interface CryptoKey {
   encrypted: boolean;
   /** Hashes of the secrets.private-key findings for this key. */
   secret_sha256: string[];
-  /** Every copy of the private key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
+  /** Every copy of the key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
   embedded?: {
-    path: string; offset: number; length: number; format: "PEM" | "DER"; sha256: string;
+    path: string; offset: number; length: number; format: "PEM" | "DER" | "PKCS#12" | "JWK"; sha256: string;
     /** The ELF section holding it and the offset within that section. Null when the file has no section headers. */
     section?: string | null; section_offset?: number | null;
   }[];

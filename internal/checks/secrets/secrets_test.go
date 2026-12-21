@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -384,4 +385,28 @@ func TestJWKInBinary(t *testing.T) {
 		t.Fatalf("rows = %+v", rows)
 	}
 	requireHash(t, rows[0], []byte(priv))
+}
+
+// A PEM key longer than 8 KiB (ML-DSA-87 with its public key) still gets its finding.
+func TestLongPEMKey(t *testing.T) {
+	inner, _ := asn1.Marshal(randBytes(4896 + 2592))
+	der, _ := asn1.Marshal(struct {
+		V    int
+		Algo struct{ OID asn1.ObjectIdentifier }
+		Key  []byte
+	}{0, struct{ OID asn1.ObjectIdentifier }{asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}}, inner})
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	if len(pemKey) < 8192 {
+		t.Fatalf("key is only %d bytes", len(pemKey))
+	}
+	rows := scanText(t, "/etc/pq/signing.key", string(pemKey))
+	if len(rows) != 1 || rows[0].Evidence.G("alg") != "ML-DSA-87" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+func randBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
 }

@@ -24,6 +24,13 @@ import (
 	"golang.org/x/crypto/pkcs12"
 )
 
+// Real keystores use 2,048 to a few hundred thousand iterations. The caps keep a crafted one
+// from making the scan derive keys for minutes.
+const (
+	maxIterations = 1_000_000
+	maxBags       = 16
+)
+
 var (
 	oidData          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}
 	oidEncryptedData = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 6}
@@ -150,7 +157,7 @@ func pfxItems(data []byte) ([]keyInfo, bool) {
 // whether that's a BMPString holding just its terminator or no bytes at all, both are tried.
 func emptyPasswordMAC(md macDataASN, authSafe []byte) bool {
 	newHash := hashFor(md.Mac.Algorithm.Algorithm)
-	if newHash == nil || md.Iterations < 1 || md.Iterations > 10_000_000 {
+	if newHash == nil || md.Iterations < 1 || md.Iterations > maxIterations {
 		return false
 	}
 	for _, pw := range [][]byte{{0, 0}, {}} {
@@ -267,6 +274,9 @@ func pfxContents(authSafe []byte) []keyInfo {
 			continue
 		}
 		for _, bag := range list {
+			if len(out) >= maxBags {
+				return out
+			}
 			switch {
 			case bag.ID.Equal(oidKeyBag):
 				out = append(out, parsePKCS8(bag.Value.Bytes))
@@ -317,7 +327,7 @@ func pbes2Decrypt(alg pkix.AlgorithmIdentifier, data []byte) ([]byte, error) {
 		KeyLength int                      `asn1:"optional"`
 		PRF       pkix.AlgorithmIdentifier `asn1:"optional"`
 	}
-	if _, err := asn1.Unmarshal(params.KDF.Parameters.FullBytes, &kdf); err != nil || kdf.Iter < 1 || kdf.Iter > 10_000_000 {
+	if _, err := asn1.Unmarshal(params.KDF.Parameters.FullBytes, &kdf); err != nil || kdf.Iter < 1 || kdf.Iter > maxIterations {
 		return nil, errPBES2
 	}
 	prf := sha1.New

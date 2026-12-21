@@ -135,8 +135,10 @@ func NewCollector() *Collector {
 	return &Collector{keys: map[string]*key{}, bundles: map[string]*bundle{}, sigs: map[string]*sigCert{}}
 }
 
-// Scan reads one file. imagePath is its path in the image, real where it is on disk.
+// Scan reads one file. imagePath is its path in the image, real where it is on disk. A file
+// that trips a bug in a parser is skipped, not allowed to end the scan.
 func (c *Collector) Scan(imagePath, real string) {
+	defer func() { recover() }()
 	if IsELFFile(real) {
 		found, sha, _ := scanELF(real)
 		keys := make([]keyInfo, len(found))
@@ -448,7 +450,10 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 		if a.label() != b.label() {
 			return a.label() < b.label()
 		}
-		return first(a) < first(b)
+		if first(a) != first(b) {
+			return first(a) < first(b)
+		}
+		return a.id < b.id
 	})
 
 	var findings []model.Finding

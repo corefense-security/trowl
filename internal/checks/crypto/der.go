@@ -128,10 +128,7 @@ func sec1OK(sec1 []byte, curveOID asn1.ObjectIdentifier) (keyInfo, bool) {
 	if !ok {
 		return keyInfo{}, false
 	}
-	if checkable[c.name] {
-		if len(ec.Curve) == 0 {
-			return keyInfo{}, false // the PKCS #8 path checks these through the standard library
-		}
+	if checkable[c.name] { // the PKCS #8 path checks these itself: here the curve is always in sec1
 		priv, err := x509.ParseECPrivateKey(sec1)
 		if err != nil || !publicMatches(sec1, priv) {
 			return keyInfo{}, false
@@ -139,13 +136,24 @@ func sec1OK(sec1 []byte, curveOID asn1.ObjectIdentifier) (keyInfo, bool) {
 		return fromPrivate(priv)
 	}
 	size := (c.bits + 7) / 8
-	if len(ec.PrivateKey) < size-1 || len(ec.PrivateKey) > size || !looksRandom(ec.PrivateKey) {
+	if len(ec.PrivateKey) < size-1 || len(ec.PrivateKey) > orderSize(c) || !looksRandom(ec.PrivateKey) {
 		return keyInfo{}, false
 	}
 	if pt := ec.PublicKey.Bytes; len(pt) > 0 && !(pointSize(pt, size) && looksRandom(pt[1:])) {
 		return keyInfo{}, false
 	}
 	return parseSEC1(sec1, curveOID), true
+}
+
+// SEC 2 curves whose order is a bit longer than the field: d takes one more byte than a coordinate.
+var longOrder = map[string]bool{"secp160k1": true, "secp160r1": true, "secp160r2": true, "secp224k1": true}
+
+// orderSize is the most bytes a private key on the curve takes.
+func orderSize(c curve) int {
+	if longOrder[c.name] {
+		return (c.bits+7)/8 + 1
+	}
+	return (c.bits + 7) / 8
 }
 
 // pointSize says whether an encoded EC point has the length its curve gives it.
@@ -175,7 +183,7 @@ func pkcs8OK(der []byte, p oneAsymmetricKey) (keyInfo, bool) {
 			return keyInfo{}, false
 		}
 		return fromPrivate(priv)
-	case oid.Equal(oidEC):
+	case oid.Equal(oidEC), oid.Equal(oidSM2):
 		var named asn1.ObjectIdentifier
 		if !unmarshalAll(p.Algo.Parameters.FullBytes, &named) {
 			return keyInfo{}, false
@@ -207,14 +215,14 @@ func pkcs8OK(der []byte, p oneAsymmetricKey) (keyInfo, bool) {
 		var params struct{ P, Q, G *big.Int }
 		var x *big.Int
 		if !unmarshalAll(p.Algo.Parameters.FullBytes, &params) || !unmarshalAll(inner, &x) ||
-			!dsaGroup(params.P, params.Q, params.G) || x.Sign() <= 0 || x.Cmp(params.Q) >= 0 {
+			!dsaGroup(params.P, params.Q, params.G) || !inRange(x, params.Q) {
 			return keyInfo{}, false
 		}
 		return parsePKCS8(der), true
 	case oid.Equal(oidDHX942), oid.Equal(oidDHPKCS3):
 		pr, _, ok := checkDHGroup(oid, p.Algo.Parameters.FullBytes)
 		var x *big.Int
-		if !ok || !unmarshalAll(inner, &x) || x.Sign() <= 0 || x.Cmp(pr) >= 0 {
+		if !ok || !unmarshalAll(inner, &x) || !inRange(x, pr) {
 			return keyInfo{}, false
 		}
 		return parsePKCS8(der), true
@@ -233,9 +241,18 @@ func pkcs8OK(der []byte, p oneAsymmetricKey) (keyInfo, bool) {
 	return keyInfo{}, false
 }
 
+// modulus says whether p is a modulus worth exponentiating with: odd, positive, a real key size.
+// Anything else could make big.Int.Exp return nil or run without end.
+func modulus(p *big.Int) bool {
+	return p != nil && p.Sign() > 0 && p.Bit(0) == 1 && p.BitLen() >= 512 && p.BitLen() <= 16384
+}
+
+// inRange says whether 0 < x < n.
+func inRange(x, n *big.Int) bool { return x != nil && n != nil && x.Sign() > 0 && x.Cmp(n) < 0 }
+
 // dsaGroup checks DSA domain parameters: q is a FIPS 186 size and g generates the order-q group.
 func dsaGroup(p, q, g *big.Int) bool {
-	if p == nil || q == nil || g == nil || p.Bit(0) == 0 || p.BitLen() < 512 || p.BitLen() > 16384 {
+	if !modulus(p) || q == nil || q.Sign() <= 0 || g == nil {
 		return false
 	}
 	if n := q.BitLen(); n != 160 && n != 224 && n != 256 {
@@ -252,11 +269,11 @@ func checkDHGroup(oid asn1.ObjectIdentifier, params []byte) (p, q *big.Int, ok b
 		return nil, nil, false
 	}
 	p, g := ints[0], ints[1]
-	if p.Bit(0) == 0 || p.BitLen() < 512 || p.BitLen() > 16384 || g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
+	if !modulus(p) || g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
 		return nil, nil, false
 	}
 	if oid.Equal(oidDHX942) {
-		if len(ints) < 3 || ints[2].BitLen() < 160 || ints[2].Cmp(p) >= 0 ||
+		if len(ints) < 3 || ints[2].Sign() <= 0 || ints[2].BitLen() < 160 || ints[2].Cmp(p) >= 0 ||
 			new(big.Int).Exp(g, ints[2], p).Cmp(big.NewInt(1)) != 0 {
 			return nil, nil, false
 		}
@@ -455,7 +472,7 @@ func publicOK(der []byte, s spkiASN) bool {
 		var y *big.Int
 		return unmarshalAll(params, &p) && unmarshalAll(pub, &y) && dsaGroup(p.P, p.Q, p.G) &&
 			y.Cmp(one) > 0 && y.Cmp(p.P) < 0 && new(big.Int).Exp(y, p.Q, p.P).Cmp(one) == 0
-	case oid.Equal(oidEC):
+	case oid.Equal(oidEC), oid.Equal(oidSM2):
 		var named asn1.ObjectIdentifier
 		if !unmarshalAll(params, &named) || len(pub) == 0 {
 			return false
@@ -532,7 +549,7 @@ func rsaPublicDER(der []byte) (keyInfo, bool) {
 func dhParamsDER(der []byte) (keyInfo, bool) {
 	ints := derInts(der)
 	oid := oidDHPKCS3
-	if len(ints) >= 3 && ints[2].BitLen() >= 160 && ints[2].Cmp(ints[0]) < 0 {
+	if len(ints) >= 3 && ints[2].Sign() > 0 && ints[2].BitLen() >= 160 && ints[2].Cmp(ints[0]) < 0 {
 		oid = oidDHX942
 	}
 	if _, _, ok := checkDHGroup(oid, der); !ok {
@@ -560,16 +577,7 @@ func checkCert(der []byte) (keyInfo, bool) {
 
 // checkCSR checks a DER PKCS #10 certificate request.
 func checkCSR(der []byte) (keyInfo, bool) {
-	var csr struct {
-		Info struct {
-			Version int
-			Subject asn1.RawValue
-			SPKI    asn1.RawValue
-			Attrs   asn1.RawValue `asn1:"optional,tag:0"`
-		}
-		SigAlg pkix.AlgorithmIdentifier
-		Sig    asn1.BitString
-	}
+	var csr csrASN
 	if !unmarshalAll(der, &csr) || csr.Info.Version != 0 || len(csr.Sig.Bytes) == 0 {
 		return keyInfo{}, false
 	}
@@ -601,12 +609,15 @@ func encryptedPKCS8(der []byte) (keyInfo, bool) {
 	return keyInfo{}, false
 }
 
+// opensslDSAKey is OpenSSL's own DSA private key format.
+type opensslDSAKey struct {
+	Version       int
+	P, Q, G, Y, X *big.Int
+}
+
 // opensslDSA reads OpenSSL's own DSA private key format: version, p, q, g, y, x.
 func opensslDSA(der []byte) keyInfo {
-	var k struct {
-		Version       int
-		P, Q, G, Y, X *big.Int
-	}
+	var k opensslDSAKey
 	if _, err := asn1.Unmarshal(der, &k); err != nil || k.P == nil {
 		return keyInfo{kind: KindPrivate, alg: "DSA", raw: der}
 	}

@@ -117,7 +117,8 @@ func TestCurves(t *testing.T) {
 		accepted(t, label+" PKCS#8", p8Of(t, oidEC, params, sec1(rnd(size), nil, false)), KindPrivate, label)
 		accepted(t, label+" SPKI", spkiOf(t, oidEC, params, point), KindPublic, label)
 		accepted(t, label+" SPKI compressed", spkiOf(t, oidEC, params, append([]byte{2}, rnd(size)...)), KindPublic, label)
-		rejected(t, label+" d too long", sec1(rnd(size+1), point, true))
+		accepted(t, label+" SEC1, d as long as the order", sec1(rnd(orderSize(c)), point, true), KindPrivate, label)
+		rejected(t, label+" d too long", sec1(rnd(orderSize(c)+1), point, true))
 		rejected(t, label+" point too short", spkiOf(t, oidEC, params, point[:len(point)-1]))
 		rejected(t, label+" d all zero", sec1(make([]byte, size), point, true))
 	}
@@ -344,4 +345,19 @@ func TestEncryptedAndCertShapes(t *testing.T) {
 	at := bytes.Index(bad, []byte{0x02, 0x01, 0x00})
 	bad[at+2] = 1
 	rejected(t, "certificate request, version 1", bad)
+}
+
+// OpenSSL 3.0 names an SM2 key by the curve OID; others use id-ecPublicKey. Same key, same row.
+func TestSM2(t *testing.T) {
+	d, pt := rnd(32), append([]byte{4}, rnd(64)...)
+	curve := mustMarshal(t, oidSM2)
+	sec1 := mustMarshal(t, ecPrivateKey{Version: 1, PrivateKey: d, PublicKey: asn1.BitString{Bytes: pt, BitLength: 8 * len(pt)}})
+	accepted(t, "SM2 PKCS#8, OpenSSL 3.0", p8Of(t, oidSM2, curve, sec1), KindPrivate, "EC SM2")
+	accepted(t, "SM2 SPKI, OpenSSL 3.0", spkiOf(t, oidSM2, curve, pt), KindPublic, "EC SM2")
+	accepted(t, "SM2 SPKI, id-ecPublicKey", spkiOf(t, oidEC, curve, pt), KindPublic, "EC SM2")
+	a, _ := derObject(p8Of(t, oidSM2, curve, sec1))
+	b, _ := derObject(spkiOf(t, oidEC, curve, pt))
+	if ida, _ := a.id(); ida != func() string { id, _ := b.id(); return id }() {
+		t.Error("SM2 private and public keys have different ids")
+	}
 }
