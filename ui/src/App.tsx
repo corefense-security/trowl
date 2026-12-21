@@ -3,6 +3,7 @@ import {
   ShieldAlert, Sun, Upload,
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { secretsOf } from "./secrets";
 import type { Report } from "./types";
 import { Logo, sbomOnly } from "./ui";
 import Binaries from "./views/Binaries";
@@ -68,13 +69,8 @@ export default function App({ initial, error }: { initial: Report | null; error?
   // An SBOM-only scan has no image, so the pages that read one are off with this note.
   const noImage = sbomOnly(report);
   const needsImage = { off: "Needs image", why: "SBOM-only scan: pass an image to run this check" };
-  const secretCount = report.findings.filter((f) => f.check.startsWith("secrets.")).length;
-  // Secrets and broken keys are the ones to look at; flagged keys only show on the page. A broken
-  // private key is already counted as a secret, and trust store members and libraries' own test
-  // keys are counted on their own.
-  const brokenKeys = report.crypto_inventory?.keys.filter((k) => k.grade === "broken" && !k.private_key && !k.trust_store &&
-    !k.known_test_key).length ?? 0;
-  const cryptoBadge = secretCount + brokenKeys + (report.crypto_inventory?.summary.expired_certs ?? 0);
+  // The secrets, each counted once however many copies it has. Weak keys that aren't secrets show on the page.
+  const cryptoBadge = secretsOf(report).length;
   const binaries = report.binaries.filter((b) => b.kind === "executable" || b.kind === "library").length;
   // `off` is the sidebar note for a page with nothing to show. `why` is its tooltip.
   const nav: { id: Route; label: string; icon: ReactNode; badge?: number; group?: string; off?: string; why?: string }[] = [

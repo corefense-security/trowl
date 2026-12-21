@@ -1,6 +1,7 @@
 import { ArrowUpRight, Box, ChevronRight, FileKey, HardDrive, KeyRound, LockKeyhole, UserCog, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { Route } from "../App";
+import { secretsOf } from "../secrets";
 import type { CveRow, Report } from "../types";
 import { CoverageBars, Donut, NEEDS_IMAGE, sbomOnly, type CoverageRow } from "../ui";
 
@@ -60,7 +61,7 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
   const noImage = sbomOnly(r);
   const judged = useMemo(() => r.binaries.filter((b) => b.kind === "executable" || b.kind === "library"), [r]);
   const execs = judged.filter((b) => b.kind === "executable");
-  const secrets = r.findings.filter((f) => f.check.startsWith("secrets."));
+  const secrets = secretsOf(r);
   const mounts = r.findings.filter((f) => f.check === "fstab.mount-options");
   // Missing in reports from before the crypto inventory, which then show no Weak keys tile.
   const keys = r.crypto_inventory?.summary;

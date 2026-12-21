@@ -1,6 +1,7 @@
 import { ChevronRight, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
+import { KEY_CHECKS, keyOf, secretsOf, type Secret } from "../secrets";
 import { Card, Donut, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
 
 export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
@@ -178,27 +179,40 @@ function exposureOf(f: Finding): Exposure {
   return e.encrypted ? "encrypted" : "clear";
 }
 
-/** Secrets by what they expose, as a donut, and the files that expose the most. */
-function SecretExposure({ secrets }: { secrets: Finding[] }) {
-  const { n, files } = useMemo(() => {
+/** A secret with copies exposed in different ways counts under the one hardest to fix. A
+ *  passphrase on one copy protects nothing when another sits in the clear. */
+const RANK: Exposure[] = ["binary", "host", "clear", "token", "encrypted"];
+const exposureOfSecret = (s: Secret) => {
+  const xs = s.findings.map(exposureOf);
+  return RANK.find((x) => xs.includes(x)) ?? "clear";
+};
+
+/** Secrets by what they expose, each counted once, as a donut, and the files holding the most copies. */
+function SecretExposure({ list }: { list: Secret[] }) {
+  const { n, files, copies } = useMemo(() => {
     const n: Record<Exposure, number> = { binary: 0, clear: 0, token: 0, host: 0, encrypted: 0 };
     const m = new Map<string, number>();
-    for (const f of secrets) {
-      n[exposureOf(f)]++;
-      m.set(f.path, (m.get(f.path) ?? 0) + 1);
+    let copies = 0;
+    for (const s of list) {
+      n[exposureOfSecret(s)]++;
+      for (const f of s.findings) {
+        m.set(f.path, (m.get(f.path) ?? 0) + 1);
+        copies++;
+      }
     }
     const files = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return { n, files };
-  }, [secrets]);
-  const tests = secrets.filter((f) => (f.evidence as SecretEv).test_material).length;
-  const total = secrets.length;
+    return { n, files, copies };
+  }, [list]);
+  const tests = list.filter((s) => s.findings.every((f) => (f.evidence as SecretEv).test_material)).length;
+  const total = list.length;
   const slices = EXPOSURE.map((x) => ({ label: x.label, value: n[x.id], color: x.color }));
   return (
-    <Card title="Exposure" className="span-6" hint={`${total.toLocaleString()} secret${total === 1 ? "" : "s"}`}>
+    <Card title="Exposure" className="span-6"
+      hint={`${total.toLocaleString()} secret${total === 1 ? "" : "s"} · ${copies.toLocaleString()} cop${copies === 1 ? "y" : "ies"} in ${files.length.toLocaleString()} file${files.length === 1 ? "" : "s"}`}>
       {total === 0 ? <div className="empty">No secrets found.</div> : (
         <Donut slices={slices} center={total.toLocaleString()} centerLabel="Secrets">
           <p className="dn-hint" title={files.slice(0, 10).map(([p, k]) => `${k}  ${p}`).join("\n")}>
-            Most in {files.slice(0, 2).map(([p, k]) => `${p.split("/").pop()} (${k})`).join(" · ")}
+            Most copies in {files.slice(0, 2).map(([p, k]) => `${p.split("/").pop()} (${k})`).join(" · ")}
             {tests > 0 && <><br />{tests.toLocaleString()} in test directories</>}
           </p>
         </Donut>
@@ -266,8 +280,6 @@ type SecretEv = {
   alg?: string; bits?: number | null; curve?: string | null; grade?: CryptoGrade;
 };
 
-/** Findings about a key. Tokens can sit in the same file as a key, but they aren't about it. */
-const KEY_CHECKS = new Set(["secrets.private-key", "secrets.private-key-json", "secrets.baked-host-key"]);
 
 const SECRET_KIND: Record<string, string> = {
   "secrets.private-key": "Private key", "secrets.private-key-json": "Private key in JSON", "secrets.baked-host-key": "Baked host key",
@@ -275,13 +287,6 @@ const SECRET_KIND: Record<string, string> = {
 
 /** The Kind column: a key finding by its check, a token by its title ("AWS access key ID"). */
 const secretKind = (f: Finding) => SECRET_KIND[f.check] ?? f.title;
-
-/** The key a secret finding is about: by key id, or by path for a host key finding that carries none. */
-function keyOf(f: Finding, byId: Map<string, CryptoKey>, keys: CryptoKey[]) {
-  if (!KEY_CHECKS.has(f.check)) return undefined;
-  const k = byId.get((f.evidence as SecretEv).key_id ?? "") ?? keys.find((x) => x.private_key && x.paths.includes(f.path));
-  return k && !k.trust_store ? k : undefined;
-}
 
 function useEscape(onClose: () => void) {
   useEffect(() => {
@@ -511,6 +516,7 @@ type Item =
 export default function Crypto({ r, params }: { r: Report; params: URLSearchParams }) {
   const inv = r.crypto_inventory;
   const secrets = useMemo(() => r.findings.filter((f) => f.check.startsWith("secrets.")), [r]);
+  const secretList = useMemo(() => secretsOf(r), [r]);
   // Weak certificate signatures by certificate hash, the sheet can show the finding's verdict.
   const weakSigs = useMemo(() => new Map(r.findings.filter((f) => f.check === "crypto.weak-cert-signature")
     .map((f) => [(f.evidence as { cert_sha256?: string }).cert_sha256 ?? "", f])), [r]);
@@ -543,7 +549,10 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     const all = ordered(k, priv);
     return scope === "secrets" && priv?.length ? all.filter((p) => priv.includes(p)) : all;
   };
-  const inScope = (k: CryptoKey) => scope === "all" || k.private_key;
+  // A key is a secret when its private key ships, as its secret findings say. A library's own
+  // test key has none: it is published with the library's source.
+  const isSecret = (k: CryptoKey) => privAt.has(k.id);
+  const inScope = (k: CryptoKey) => scope === "all" || isSecret(k);
   const needle = q.trim().toLowerCase();
   const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
   // What the headline counts: no trust store members and no libraries' own test keys.
@@ -561,30 +570,29 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     const matchSecret = (f: Finding) => !qsafe && (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
       (kind === "all" || kind === "secret") && (tests || !(f.evidence as SecretEv).test_material) &&
       (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
-    // What the image itself carries comes first. Test material, keys in test directories and
-    // libraries' own test keys alike, goes last, after the trust stores, whatever its grade.
+    // What the image itself carries comes first, its secrets before the keys that aren't.
+    // Test material, keys in test directories and libraries' own test keys alike, goes last,
+    // after the trust stores, whatever its grade.
     const others = loose.map((f, i) => ({ t: "secret" as const, f, i })).filter((x) => matchSecret(x.f));
     const isTest = (x: { f: Finding }) => !!(x.f.evidence as SecretEv).test_material;
-    const out: Item[] = [
-      ...others.filter((x) => !isTest(x)),
-      ...standalone.filter((k) => !k.test_material && match(k)).map((k) => ({ t: "key" as const, k })),
-    ];
+    const rows = (test: boolean, secret: boolean) => standalone.filter((k) => k.test_material === test && isSecret(k) === secret && match(k))
+      .map((k) => ({ t: "key" as const, k }));
+    const out: Item[] = [...others.filter((x) => !isTest(x)), ...rows(false, true), ...rows(false, false)];
     for (const s of inv?.trust_stores ?? []) {
       const members = keys.filter((k) => k.trust_store && k.paths.some((p) => s.paths.includes(p)) && match(k));
       if (!members.length) continue;
       out.push({ t: "store", s, members });
       if (open.has(s.sha256)) out.push(...members.map((k) => ({ t: "key" as const, k, store: s })));
     }
-    out.push(...standalone.filter((k) => k.test_material && match(k)).map((k) => ({ t: "key" as const, k })),
-      ...others.filter(isTest));
+    out.push(...rows(true, true), ...rows(true, false), ...others.filter(isTest));
     return out;
-  }, [keys, standalone, loose, inv, needle, grade, kind, tests, qsafe, open, scope]);
+  }, [keys, standalone, loose, inv, needle, grade, kind, tests, qsafe, open, scope, privAt]);
   const page = usePage(items, `${needle}|${grade}|${kind}|${tests}|${qsafe}|${scope}`, true); // fixed at 10 rows, pager always shown
 
   const pool = keys.filter(inScope);
   const count = (f: (k: CryptoKey) => boolean) => pool.filter(f).length;
   const total = pool.length + loose.length;
-  const secretCount = keys.filter((k) => k.private_key).length + loose.length;
+  const secretCount = secretList.length;
   const gradeOpts = [{ value: "all", label: "All", n: total },
     ...GRADES.map((g) => ({ value: g, label: GRADE[g].label,
       n: count((k) => k.grade === g) + loose.filter((f) => (f.evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
@@ -613,7 +621,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
       <section className="card span-12">
         <PageHead title="Secrets" note="Leaked secrets and key strength." />
       </section>
-      <SecretExposure secrets={secrets} />
+      <SecretExposure list={secretList} />
       {inv && <KeyStrength inv={inv} keys={counted} />}
 
       <div className="span-12">
