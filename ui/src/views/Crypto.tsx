@@ -1,7 +1,7 @@
 import { ChevronRight, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
-import { Card, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
+import { Card, Donut, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
 
 export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
   broken: { label: "Broken", color: "var(--critical)", hint: "Under today's minimums: RSA, DH or Elgamal under 2048 bits, DSA, curves under 224 bits, or MD5/SHA-1 signatures" },
@@ -120,41 +120,56 @@ function Where({ k, store }: { k: CryptoKey; store?: { paths: string[] } }) {
   );
 }
 
-/** Grades as one strip, then the counts that need a look: broken, flagged and private keys. */
-function Strength({ inv }: { inv: CryptoInventory }) {
-  const s = inv.summary;
+/** What a secret finding exposes, one group each, worst first. */
+const EXPOSURE = [
+  { id: "binary", label: "In binaries", color: "var(--critical)", hint: "Private keys compiled into a binary: anyone with the firmware can extract them" },
+  { id: "clear", label: "Unencrypted", color: "var(--serious)", hint: "Private key files stored in the clear, including keys pasted into JSON" },
+  { id: "token", label: "Tokens", color: "var(--warning)", hint: "API tokens and access keys: AWS, GitHub, GitLab, Slack, Google" },
+  { id: "host", label: "Baked host keys", color: "var(--violet)", hint: "SSH host keys generated at build time, shared by every device flashed with the image" },
+  { id: "encrypted", label: "Encrypted", color: "var(--neutral)", hint: "Passphrase-protected keys and password-protected keystores" },
+] as const;
+type Exposure = (typeof EXPOSURE)[number]["id"];
+
+function exposureOf(f: Finding): Exposure {
+  const e = f.evidence as { encrypted?: boolean; embedded?: boolean };
+  if (f.check === "secrets.baked-host-key") return "host";
+  if (!KEY_CHECKS.has(f.check)) return "token";
+  if (e.embedded) return "binary";
+  return e.encrypted ? "encrypted" : "clear";
+}
+
+/** Secrets by what they expose, as a donut, and the files that expose the most. */
+function SecretExposure({ secrets }: { secrets: Finding[] }) {
+  const { n, files } = useMemo(() => {
+    const n: Record<Exposure, number> = { binary: 0, clear: 0, token: 0, host: 0, encrypted: 0 };
+    const m = new Map<string, number>();
+    for (const f of secrets) {
+      n[exposureOf(f)]++;
+      m.set(f.path, (m.get(f.path) ?? 0) + 1);
+    }
+    const files = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return { n, files };
+  }, [secrets]);
+  const tests = secrets.filter((f) => (f.evidence as SecretEv).test_material).length;
+  const total = secrets.length;
+  const slices = EXPOSURE.map((x) => ({ label: x.label, value: n[x.id], color: x.color }));
   return (
-    <Card title="Key strength" className="span-7"
-      hint={`${s.keys.toLocaleString()} key${s.keys === 1 ? "" : "s"}, graded against CNSA 1.0/2.0`}>
-      <div className="ig">
-        <div className="ig-strip" role="img" aria-label={GRADES.map((g) => `${s[g]} ${GRADE[g].label.toLowerCase()}`).join(", ")}>
-          {GRADES.map((g) => s[g] > 0 && <i key={g} style={{ flex: s[g], background: GRADE[g].color, minWidth: 4 }} title={`${s[g]} ${GRADE[g].label.toLowerCase()}`} />)}
-          {s.keys === 0 && <i style={{ flex: 1, background: "var(--surface-2)" }} />}
-        </div>
-        <div className="ig-stats">
-          <div><div className="l"><i className="swatch" style={{ background: GRADE.broken.color }} />Broken</div>
-            <div className="n num">{s.broken.toLocaleString()}</div><div className="f">weak keys present in image</div></div>
-          <div><div className="l"><i className="swatch" style={{ background: GRADE.flagged.color }} />Flagged</div>
-            <div className="n num">{s.flagged.toLocaleString()}</div><div className="f">not on the CNSA list</div></div>
-          <div><div className="l"><i className="swatch" style={{ background: "var(--serious)" }} />Private keys</div>
-            <div className="n num">{s.private_keys.toLocaleString()}</div><div className="f">shipped in the image</div></div>
-        </div>
-        {(s.trust_store > 0 || s.test_material > 0 || !!s.known_test_keys || !!s.expired_certs || !!s.expiring_certs) && (
-          <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>
-            {s.trust_store > 0 && `${s.trust_store.toLocaleString()} more in trust stores, counted on their own. `}
-            {!!s.known_test_keys && `${s.known_test_keys.toLocaleString()} known library test key${s.known_test_keys === 1 ? "" : "s"}, not counted. `}
-            {s.test_material > 0 && `${s.test_material.toLocaleString()} only in test directories. `}
-            {!!s.expired_certs && `${s.expired_certs.toLocaleString()} certificate${s.expired_certs === 1 ? "" : "s"} expired. `}
-            {!!s.expiring_certs && `${s.expiring_certs.toLocaleString()} expiring within ${s.expiry_warn_days ?? 90} days.`}
+    <Card title="Exposure" className="span-6" hint={`${total.toLocaleString()} secret${total === 1 ? "" : "s"}`}>
+      {total === 0 ? <div className="empty">No secrets found.</div> : (
+        <Donut slices={slices} center={total.toLocaleString()} centerLabel="Secrets">
+          <p className="dn-hint" title={files.slice(0, 10).map(([p, k]) => `${k}  ${p}`).join("\n")}>
+            Most in {files.slice(0, 2).map(([p, k]) => `${p.split("/").pop()} (${k})`).join(" · ")}
+            {tests > 0 && <><br />{tests.toLocaleString()} in test directories</>}
           </p>
-        )}
-      </div>
+        </Donut>
+      )}
     </Card>
   );
 }
 
-/** Keys outside trust stores by algorithm, each bar split by grade. */
-function ByAlgorithm({ keys, inStores }: { keys: CryptoKey[]; inStores: number }) {
+/** Grades as one strip with their counts, then the keys outside trust stores by algorithm. */
+function KeyStrength({ inv, keys }: { inv: CryptoInventory; keys: CryptoKey[] }) {
+  const s = inv.summary;
   const rows = useMemo(() => {
     const m = new Map<string, Record<CryptoGrade, number>>();
     for (const k of keys) {
@@ -166,27 +181,42 @@ function ByAlgorithm({ keys, inStores }: { keys: CryptoKey[]; inStores: number }
     return [...m.entries()].map(([label, r]) => ({ label, r, n: total(r) }))
       .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label));
   }, [keys]);
-  const top = rows.slice(0, 8);
+  const top = rows.slice(0, 6);
   const max = Math.max(1, ...top.map((x) => x.n));
+  const notes = [
+    s.trust_store > 0 && `${s.trust_store.toLocaleString()} in trust stores`,
+    !!s.known_test_keys && `${s.known_test_keys.toLocaleString()} library test key${s.known_test_keys === 1 ? "" : "s"}`,
+    !!s.expired_certs && `${s.expired_certs.toLocaleString()} certificate${s.expired_certs === 1 ? "" : "s"} expired`,
+    !!s.expiring_certs && `${s.expiring_certs.toLocaleString()} expiring within ${s.expiry_warn_days ?? 90} days`,
+  ].filter(Boolean);
   return (
-    <Card title="Keys by algorithm" className="span-5">
-      {top.length === 0 ? <div className="empty">{inStores ? "No keys outside trust stores." : "No keys found."}</div> : (<>
-        <div className="sev-legend">
-          {GRADES.filter((g) => rows.some((x) => x.r[g])).map((g) => (
-            <span key={g}><i className="swatch" style={{ background: GRADE[g].color }} />{GRADE[g].label}</span>
+    <Card title="Strength" className="span-6" hint={`${s.keys.toLocaleString()} key${s.keys === 1 ? "" : "s"} graded against CNSA`}>
+      <div className="ig">
+        <div className="ig-strip" role="img" aria-label={GRADES.map((g) => `${s[g]} ${GRADE[g].label.toLowerCase()}`).join(", ")}>
+          {GRADES.map((g) => s[g] > 0 && <i key={g} style={{ flex: s[g], background: GRADE[g].color, minWidth: 4 }} title={`${s[g]} ${GRADE[g].label.toLowerCase()}`} />)}
+          {s.keys === 0 && <i style={{ flex: 1, background: "var(--surface-2)" }} />}
+        </div>
+        <div className="sev-legend" style={{ marginTop: 10 }}>
+          {GRADES.filter((g) => s[g] > 0).map((g) => (
+            <span key={g} title={GRADE[g].hint}><i className="swatch" style={{ background: GRADE[g].color }} />{GRADE[g].label} <b className="num">{s[g]}</b></span>
           ))}
         </div>
-        {top.map((x) => (
-          <div className="sr" key={x.label}>
-            <code className="ellipsis" title={x.label}>{x.label}</code>
-            <div className="stack" style={{ width: `max(${(100 * x.n) / max}%, 6px)` }}>
-              {GRADES.filter((g) => x.r[g]).map((g) => <i key={g} style={{ flex: x.r[g], background: GRADE[g].color }} title={`${x.r[g]} ${GRADE[g].label.toLowerCase()}`} />)}
-            </div>
-            <span className="n num">{x.n}</span>
+        {top.length === 0 ? <div className="empty">{s.trust_store ? "No keys outside trust stores." : "No keys found."}</div> : (
+          <div style={{ marginTop: 12 }}>
+            {top.map((x) => (
+              <div className="sr" key={x.label}>
+                <code className="ellipsis" title={x.label}>{x.label}</code>
+                <div className="stack" style={{ width: `max(${(100 * x.n) / max}%, 6px)` }}>
+                  {GRADES.filter((g) => x.r[g]).map((g) => <i key={g} style={{ flex: x.r[g], background: GRADE[g].color }} title={`${x.r[g]} ${GRADE[g].label.toLowerCase()}`} />)}
+                </div>
+                <span className="n num">{x.n}</span>
+              </div>
+            ))}
+            {rows.length > top.length && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>+{rows.length - top.length} more algorithms</div>}
           </div>
-        ))}
-        {rows.length > top.length && <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>+{rows.length - top.length} more</div>}
-      </>)}
+        )}
+        {notes.length > 0 && <p className="muted" style={{ margin: "12px 0 0", fontSize: 12 }}>{notes.join(" · ")}</p>}
+      </div>
     </Card>
   );
 }
@@ -472,11 +502,10 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   return (
     <div className="grid">
       <section className="card span-12">
-        <PageHead title="Secrets"
-          note="Secrets are judged by exposure, crypto by strength. A shipped private key is one row, with its strength beside it; every other key and certificate is listed too, good ones included." />
+        <PageHead title="Secrets" note="Leaked secrets and key strength." />
       </section>
-      {inv && <Strength inv={inv} />}
-      {inv && <ByAlgorithm keys={counted} inStores={inv.summary.trust_store} />}
+      <SecretExposure secrets={secrets} />
+      {inv && <KeyStrength inv={inv} keys={counted} />}
 
       <div className="span-12">
         {!inv && <div className="card empty">This report predates the crypto inventory, keys aren't graded. Rescan to see them.</div>}
