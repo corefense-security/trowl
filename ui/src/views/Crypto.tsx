@@ -124,9 +124,9 @@ function Flags({ k }: { k: CryptoKey }) {
   return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
 }
 
-/** A key's paths, the binaries it is compiled into first: a copy there is the worst exposure.
- *  Given where its private key sits, those lead instead, binaries among them first. The first
- *  path is the one the table shows and the sheet details. */
+/** A key's paths, where its private key sits first, a binary among those first: a copy there is
+ *  the worst exposure. A key with no private copy leads with a binary it is compiled into. The
+ *  first path is the one the table shows and the sheet details. */
 function ordered(k: CryptoKey, priv?: string[]) {
   const bins = [...new Set((k.embedded ?? []).map((e) => e.path))];
   const lead = priv?.length ? [...bins.filter((b) => priv.includes(b)), ...[...priv].sort()] : [];
@@ -410,8 +410,9 @@ function AlsoFound({ paths, k, linked, weakSig }: { paths: string[]; k: CryptoKe
   </>);
 }
 
-function KeySheet({ k, order, secrets, byId, keys, weakSig, onClose }: {
-  k: CryptoKey; order: string[]; secrets: Finding[]; byId: Map<string, CryptoKey>; keys: CryptoKey[]; weakSig?: Finding; onClose: () => void;
+function KeySheet({ k, order, only, secrets, byId, keys, weakSig, onClose }: {
+  k: CryptoKey; order: string[]; only?: string[]; secrets: Finding[]; byId: Map<string, CryptoKey>; keys: CryptoKey[];
+  weakSig?: Finding; onClose: () => void;
 }) {
   useEscape(onClose);
   const c = k.certificate;
@@ -421,9 +422,11 @@ function KeySheet({ k, order, secrets, byId, keys, weakSig, onClose }: {
   const first = modules ? undefined : order[0];
   const copies = (k.embedded ?? []).filter((e) => e.path === first);
   const primary = copies.length ? undefined : first;
-  const also = modules ? [] : k.paths.filter((p) => p !== first);
-  // The certificate opens from its file's card when that is listed, else it gets its own section.
-  const certOwn = c && !(c.path && also.includes(c.path)) ? c : null;
+  // Given only, the places its private key sits, the rest aren't listed.
+  const also = modules ? [] : (only?.length ? k.paths.filter((p) => only.includes(p)) : k.paths).filter((p) => p !== first);
+  // The certificate opens from its file's card when that is listed, else it gets its own section,
+  // unless its file is one only leaves out.
+  const certOwn = c && !(c.path && also.includes(c.path)) && !(only?.length && c.path && c.path !== first) ? c : null;
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
@@ -518,14 +521,14 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const [q, setQ] = useState("");
   const [grade, setGrade] = useState(params.get("grade") ?? "all");
   const [kind, setKind] = useState("all");
-  // Secrets: private keys, the other secrets, and broken keys that aren't secrets. All: every key and certificate.
+  // Secrets: private keys and the other secrets. All: every key and certificate.
   const [scope, setScope] = useState<"secrets" | "all">("secrets");
   const [tests, setTests] = useState(true);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<CryptoKey | null>(null);
   const [secret, setSecret] = useState<Finding | null>(null);
 
-  // Where each key's private key sits, from its secret findings. The Secrets view leads with those.
+  // Where each key's private key sits, from its secret findings. A key's row leads with those.
   const privAt = useMemo(() => {
     const m = new Map<string, string[]>();
     for (const f of secrets) {
@@ -534,8 +537,13 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     }
     return m;
   }, [secrets, byId, keys]);
-  const order = (k: CryptoKey) => ordered(k, scope === "secrets" ? privAt.get(k.id) : undefined);
-  const inScope = (k: CryptoKey) => scope === "all" || k.private_key || k.grade === "broken";
+  // The Secrets view counts only the places a private key sits, as its sheet lists them.
+  const order = (k: CryptoKey) => {
+    const priv = privAt.get(k.id);
+    const all = ordered(k, priv);
+    return scope === "secrets" && priv?.length ? all.filter((p) => priv.includes(p)) : all;
+  };
+  const inScope = (k: CryptoKey) => scope === "all" || k.private_key;
   const needle = q.trim().toLowerCase();
   const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
   // What the headline counts: no trust store members and no libraries' own test keys.
@@ -576,7 +584,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const pool = keys.filter(inScope);
   const count = (f: (k: CryptoKey) => boolean) => pool.filter(f).length;
   const total = pool.length + loose.length;
-  const secretCount = keys.filter((k) => k.private_key || k.grade === "broken").length + loose.length;
+  const secretCount = keys.filter((k) => k.private_key).length + loose.length;
   const gradeOpts = [{ value: "all", label: "All", n: total },
     ...GRADES.map((g) => ({ value: g, label: GRADE[g].label,
       n: count((k) => k.grade === g) + loose.filter((f) => (f.evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
@@ -614,10 +622,10 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
           {inv && (
             <div className="seg" role="group" aria-label="Show">
               <button className={scope === "secrets" ? "on" : ""} aria-pressed={scope === "secrets"} onClick={() => setScope("secrets")}
-                title="Private keys and other secrets, by where the private key sits, plus broken keys that aren't secrets">
+                title="Private keys, tokens and the other secrets, with only the places a private key sits">
                 Secrets <span className="num muted">{secretCount.toLocaleString()}</span></button>
               <button className={scope === "all" ? "on" : ""} aria-pressed={scope === "all"} onClick={() => setScope("all")}
-                title="Every key and certificate, public keys included">
+                title="Every key and certificate, public keys included, each led by where its private key sits">
                 All <span className="num muted">{(keys.length + loose.length).toLocaleString()}</span></button>
             </div>
           )}
@@ -680,7 +688,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
         </div>
         {items.length > 0 && page.pager}
       </div>
-      {sheet && <KeySheet k={sheet} order={order(sheet)} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
+      {sheet && <KeySheet k={sheet} order={order(sheet)} only={scope === "secrets" ? privAt.get(sheet.id) : undefined} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
       {secret && <SecretSheet f={secret} onClose={() => setSecret(null)} />}
     </div>
   );
