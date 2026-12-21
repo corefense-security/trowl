@@ -154,11 +154,7 @@ func wholeFileKeys(imagePath string, data []byte) []model.Finding {
 	}
 	if cryptocheck.IsPGPSecretKeyring(data) {
 		info, encrypted, ok := cryptocheck.PGPSecret(data)
-		word := "Unencrypted"
-		if encrypted {
-			word = "Encrypted"
-		}
-		return finding(word+" PGP secret keyring", encrypted, info, ok, "")
+		return finding(encryptedWord(encrypted)+" PGP secret keyring", encrypted, info, ok, "")
 	}
 	if len(data) > 0 && data[0] == 0x30 {
 		if info, hasKey, protected, ok := cryptocheck.DescribePFX(data); ok {
@@ -173,11 +169,7 @@ func wholeFileKeys(imagePath string, data []byte) []model.Finding {
 		}
 	}
 	if info, encrypted, ok := cryptocheck.DescribeDER(data); ok {
-		word := "Unencrypted"
-		if encrypted {
-			word = "Encrypted"
-		}
-		return finding(word+" DER private key", encrypted, info, true, "")
+		return finding(encryptedWord(encrypted)+" DER private key", encrypted, info, true, "")
 	}
 	if info, ok := cryptocheck.DescribeDropbear(data); ok {
 		return finding("Unencrypted Dropbear private key", false, info, true, "")
@@ -186,11 +178,7 @@ func wholeFileKeys(imagePath string, data []byte) []model.Finding {
 		return finding("Private key in a JSON Web Key", false, info, true, "")
 	}
 	if info, protected, ok := cryptocheck.DescribeGnuPG(data); ok {
-		word := "Unencrypted"
-		if protected {
-			word = "Encrypted"
-		}
-		return finding(word+" GnuPG private key", protected, info, true, "")
+		return finding(encryptedWord(protected)+" GnuPG private key", protected, info, true, "")
 	}
 	return nil
 }
@@ -229,6 +217,73 @@ func embeddedKeys(imagePath, real string) []model.Finding {
 	return out
 }
 
+// pemEncrypted says whether a PEM private key is passphrase protected.
+func pemEncrypted(m pemMatch) bool {
+	if strings.HasPrefix(m.kind, "ENCRYPTED") || bytes.Contains(m.body, []byte("Proc-Type: 4,ENCRYPTED")) {
+		return true
+	}
+	if m.kind != "OPENSSH PRIVATE KEY" {
+		return false
+	}
+	// The base64 body names the cipher, and "none" means an unprotected key.
+	// Split on ASCII whitespace only, as Python's bytes.split() does with no argument.
+	joined := bytes.Join(bytes.FieldsFunc(m.body, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f'
+	}), nil)
+	if len(joined) > 200 {
+		joined = joined[:200]
+	}
+	raw, ok := py.B64DecodeLenient(append(append([]byte{}, joined...), '=', '='))
+	if !ok {
+		return false
+	}
+	if len(raw) > 64 {
+		raw = raw[:64]
+	}
+	return !bytes.Contains(raw, []byte("none"))
+}
+
+func encryptedWord(encrypted bool) string {
+	if encrypted {
+		return "Encrypted"
+	}
+	return "Unencrypted"
+}
+
+func inRanges(ranges [][2]int, i int) bool {
+	for _, r := range ranges {
+		if i >= r[0] && i < r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// jsonPrivateKeys reports each "private_key" field holding a PEM key, as in a service account
+// file, and where in data each string value sits. The hash covers the PEM block once its
+// escapes are decoded, the same bytes as the key saved on its own, so copies match.
+func jsonPrivateKeys(imagePath string, data []byte) (out []model.Finding, values [][2]int) {
+	for _, loc := range privateKeyJSON.FindAllSubmatchIndex(data, -1) {
+		var key string
+		dec := json.NewDecoder(bytes.NewReader(data[loc[2]:]))
+		if err := dec.Decode(&key); err != nil {
+			continue
+		}
+		values = append(values, [2]int{loc[2], loc[2] + int(dec.InputOffset())})
+		block, encrypted := []byte(strings.TrimSpace(key)), false
+		if ms := pemMatches(block); len(ms) > 0 {
+			block, encrypted = block[ms[0].start:ms[0].end], pemEncrypted(ms[0])
+		}
+		ev := pyjson.O("offset", loc[0], "encrypted", encrypted, "embedded", false)
+		setHash(block, ev)
+		info, ok := cryptocheck.DescribePrivateKey(block)
+		setStrength(imagePath, info, ok, ev)
+		out = append(out, model.Finding{Check: "secrets.private-key-json", Path: imagePath,
+			Title: "Private key embedded in JSON", Evidence: ev})
+	}
+	return out, values
+}
+
 // ScanFile finds the secrets in one file. A file that trips a bug in a parser keeps whatever was
 // found before it, and the scan goes on.
 func ScanFile(imagePath, real string) (findings []model.Finding) {
@@ -261,42 +316,24 @@ func ScanFile(imagePath, real string) (findings []model.Finding) {
 		setHash(data, hostKey)
 	}
 
+	// A key pasted into JSON is reported once, by the JSON scan below, not again as the PEM
+	// text inside the string.
+	jsonKeys, inJSON := jsonPrivateKeys(imagePath, data)
 	for _, m := range pemMatches(data) {
-		encrypted := strings.HasPrefix(m.kind, "ENCRYPTED") || bytes.Contains(m.body, []byte("Proc-Type: 4,ENCRYPTED"))
-		if m.kind == "OPENSSH PRIVATE KEY" && !encrypted {
-			// The base64 body names the cipher, and "none" means an unprotected key.
-			// Split on ASCII whitespace only, as Python's bytes.split() does with no argument.
-			joined := bytes.Join(bytes.FieldsFunc(m.body, func(r rune) bool {
-				return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\v' || r == '\f'
-			}), nil)
-			if len(joined) > 200 {
-				joined = joined[:200]
-			}
-			if raw, ok := py.B64DecodeLenient(append(append([]byte{}, joined...), '=', '=')); ok {
-				if len(raw) > 64 {
-					raw = raw[:64]
-				}
-				encrypted = !bytes.Contains(raw, []byte("none"))
-			}
+		if inRanges(inJSON, m.start) {
+			continue
 		}
-		word := "Unencrypted"
-		if encrypted {
-			word = "Encrypted"
-		}
+		encrypted := pemEncrypted(m)
 		ev := pyjson.O("offset", m.start, "encrypted", encrypted, "embedded", false)
 		setHash(data[m.start:m.end], ev)
 		info, ok := cryptocheck.DescribePrivateKey(data[m.start:m.end])
 		setStrength(imagePath, info, ok, ev)
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
-			Title: fmt.Sprintf("%s %s", word, strings.ToLower(m.kind)), Evidence: ev})
+			Title: fmt.Sprintf("%s %s", encryptedWord(encrypted), strings.ToLower(m.kind)), Evidence: ev})
 	}
 	puttyMatches := putty.FindAllSubmatchIndex(data, -1)
 	for i, loc := range puttyMatches {
 		encrypted := string(data[loc[2]:loc[3]]) != "none"
-		word := "Unencrypted"
-		if encrypted {
-			word = "Encrypted"
-		}
 		end := len(data)
 		if i+1 < len(puttyMatches) {
 			end = puttyMatches[i+1][0]
@@ -310,20 +347,16 @@ func ScanFile(imagePath, real string) (findings []model.Finding) {
 		info, ok := cryptocheck.DescribePuTTY(data[loc[0]:end])
 		setStrength(imagePath, info, ok, ev)
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
-			Title: word + " PuTTY private key", Evidence: ev})
+			Title: encryptedWord(encrypted) + " PuTTY private key", Evidence: ev})
 	}
 	for _, loc := range pgpPrivateBlocks(data) {
 		block := data[loc[0]:loc[1]]
 		info, encrypted, ok := cryptocheck.PGPSecret(block)
-		word := "Unencrypted"
-		if encrypted {
-			word = "Encrypted"
-		}
 		ev := pyjson.O("offset", loc[0], "encrypted", encrypted, "embedded", false)
 		setHash(block, ev)
 		setStrength(imagePath, info, ok, ev)
 		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
-			Title: word + " PGP private key", Evidence: ev})
+			Title: encryptedWord(encrypted) + " PGP private key", Evidence: ev})
 	}
 	findings = append(findings, wholeFileKeys(imagePath, data)...)
 	for _, t := range tokens {
@@ -334,16 +367,6 @@ func ScanFile(imagePath, real string) (findings []model.Finding) {
 				Title: t.title, Evidence: ev})
 		}
 	}
-	for _, loc := range privateKeyJSON.FindAllSubmatchIndex(data, -1) {
-		// Decode the value so the hash covers the key, not the JSON field marker.
-		var key string
-		if err := json.NewDecoder(bytes.NewReader(data[loc[2]:])).Decode(&key); err != nil {
-			continue
-		}
-		ev := pyjson.O("offset", loc[0])
-		setHash([]byte(key), ev)
-		findings = append(findings, model.Finding{Check: "secrets.private-key-json", Path: imagePath,
-			Title: "Private key embedded in JSON", Evidence: ev})
-	}
+	findings = append(findings, jsonKeys...)
 	return findings
 }

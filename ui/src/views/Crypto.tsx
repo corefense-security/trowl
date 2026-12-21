@@ -93,6 +93,13 @@ function Flags({ k }: { k: CryptoKey }) {
   return <div className="cr-flags">{tags.map(([t, why]) => <span key={t} className="chip" title={why}>{t}</span>)}</div>;
 }
 
+/** A key's paths, the binaries it is compiled into first: a copy there is the worst exposure,
+ *  and the one the sheet details. */
+function ordered(k: CryptoKey) {
+  const bins = [...new Set((k.embedded ?? []).map((e) => e.path))];
+  return [...bins, ...k.paths.filter((p) => !bins.includes(p))];
+}
+
 /** The Location column. A module signer names the modules it signed, by file name since their
  *  directories are all alike. A trust store member names its own file when it has one, else its
  *  CN within the bundle. */
@@ -107,7 +114,7 @@ function Where({ k, store }: { k: CryptoKey; store?: { paths: string[] } }) {
       </span>
     );
   }
-  const own = store ? k.paths.filter((p) => !store.paths.includes(p)) : k.paths;
+  const own = ordered(k).filter((p) => !store?.paths.includes(p));
   if (!own.length) {
     if (!store) return <span className="muted">–</span>;
     const cn = /(?:^|,)CN=([^,]+)/.exec(k.certificate?.subject ?? "")?.[1] ?? k.certificate?.subject;
@@ -291,16 +298,46 @@ function KeyHash({ k }: { k: CryptoKey }) {
   return null;
 }
 
-/** Every path a key was seen at. A module signer can have thousands, those are paged out in steps. */
-function PathList({ k }: { k: CryptoKey }) {
+/** Shows the first 50 rows, then more in steps of 200: a module signer or a CA can turn up at thousands of paths. */
+function usePaged<T>(rows: T[]) {
   const [n, setN] = useState(50);
-  const modules = k.kind === "module-signer";
+  const more = rows.length > n && (
+    <button className="share-link" onClick={() => setN(n + 200)}>Show {Math.min(200, rows.length - n).toLocaleString()} more</button>
+  );
+  return { rows: rows.slice(0, n), more };
+}
+
+function ModuleList({ k }: { k: CryptoKey }) {
+  const page = usePaged(k.paths);
   return (<>
-    <h4>{modules ? "Signed modules" : "Paths"} <span className="num">({k.paths.length.toLocaleString()})</span></h4>
-    {k.paths.slice(0, n).map((p) => <div key={p} className="cr-path"><code>{p}</code></div>)}
-    {k.paths.length > n && (
-      <button className="share-link" onClick={() => setN(n + 200)}>Show {Math.min(200, k.paths.length - n).toLocaleString()} more</button>
-    )}
+    <h4>Signed modules <span className="num">({k.paths.length.toLocaleString()})</span></h4>
+    {page.rows.map((p) => <div key={p} className="cr-path"><code>{p}</code></div>)}
+    {page.more}
+  </>);
+}
+
+/** What holds the key at a path, as chips. Older reports don't say. */
+function Forms({ k, p }: { k: CryptoKey; p: string }) {
+  return <>{(k.found_in?.find((x) => x.path === p)?.forms ?? []).map((x) => <span key={x} className="chip">{x}</span>)}</>;
+}
+
+/** The paths a key turns up at besides the one the sheet details, each named by what holds the
+ *  key there, with the hash of the secret found there. */
+function AlsoFound({ paths, k, linked }: { paths: string[]; k: CryptoKey; linked: Finding[] }) {
+  const page = usePaged(paths);
+  return (<>
+    <h4>Also found in <span className="num">({paths.length.toLocaleString()})</span></h4>
+    {page.rows.map((p) => {
+      const h = (linked.find((f) => f.path === p)?.evidence as SecretEv | undefined)?.sha256;
+      return (
+        <div className="comp cr-found" key={p}>
+          <code>{p}</code>
+          <span className="cr-forms"><Forms k={k} p={p} /></span>
+          {h && <code className="muted cr-hash" title={`SHA-256 of the key there: ${h}`}>{h.slice(0, 12)}…</code>}
+        </div>
+      );
+    })}
+    {page.more}
   </>);
 }
 
@@ -310,6 +347,11 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
   useEscape(onClose);
   const c = k.certificate;
   const linked = secrets.filter((f) => keyOf(f, byId, keys)?.id === k.id);
+  const modules = k.kind === "module-signer";
+  // The sheet details one copy: every binary it is compiled into, else its first path. The rest are listed after.
+  const bins = new Set((k.embedded ?? []).map((e) => e.path));
+  const primary = modules || bins.size ? undefined : k.paths[0];
+  const also = modules ? [] : k.paths.filter((p) => !bins.has(p) && p !== primary);
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={k.label}>
@@ -330,6 +372,7 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
             : <span className="muted">–</span>}</span>
           {k.kinds.length > 1 && <><span>Found as</span><span>{k.kinds.map((x) => KIND[x]).join(", ")}</span></>}
           <KeyHash k={k} />
+          {primary && <><span>Path</span><span className="cr-forms"><code className="vs">{primary}</code><Forms k={k} p={primary} /></span></>}
         </div>
 
         {k.pgp && (<>
@@ -379,20 +422,8 @@ function KeySheet({ k, secrets, byId, keys, weakSig, onClose }: {
           </div>
         </>)}
 
-        {linked.length > 0 && (<>
-          <h4>Findings</h4>
-          {linked.map((f, i) => {
-            const h = (f.evidence as SecretEv).sha256;
-            return (
-              <div className="comp cr-finding" key={`${f.path}:${i}`} title={f.detail}>
-                <code>{f.path}</code><span className="chip">{f.title}</span>
-                {h && <code className="muted" title={`SHA-256 of the match: ${h}`}>{h.slice(0, 12)}…</code>}
-              </div>
-            );
-          })}
-        </>)}
-
-        {k.paths.length > 0 && <PathList k={k} />}
+        {also.length > 0 && <AlsoFound paths={also} k={k} linked={linked} />}
+        {modules && k.paths.length > 0 && <ModuleList k={k} />}
       </aside>
     </div>
   );

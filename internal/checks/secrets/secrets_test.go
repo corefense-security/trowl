@@ -99,7 +99,8 @@ func TestHostKeyHashes(t *testing.T) {
 	}
 }
 
-func TestJSONHashesCoverDecodedValues(t *testing.T) {
+// A key in JSON is one finding, hashed over its PEM block with the escapes decoded.
+func TestJSONKeysHashThePEMBlock(t *testing.T) {
 	keys := []string{
 		"-----BEGIN PRIVATE KEY-----\nfirst\n-----END PRIVATE KEY-----\n",
 		"-----BEGIN PRIVATE KEY-----\nsecond\n-----END PRIVATE KEY-----\n",
@@ -109,22 +110,16 @@ func TestJSONHashesCoverDecodedValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := scanText(t, "/etc/credentials.json", string(raw))
-	var jsonRows []model.Finding
-	for _, row := range rows {
-		if row.Evidence.G("preview") != nil {
-			t.Error("finding still contains a preview")
-		}
-		if row.Check == "secrets.private-key-json" {
-			jsonRows = append(jsonRows, row)
-		}
-	}
-	if len(jsonRows) != len(keys) {
-		t.Fatalf("got %d JSON key findings, want %d", len(jsonRows), len(keys))
+	if len(rows) != len(keys) {
+		t.Fatalf("got %d findings, want one per key: %+v", len(rows), rows)
 	}
 	for i, key := range keys {
-		requireHash(t, jsonRows[i], []byte(key))
+		if rows[i].Check != "secrets.private-key-json" {
+			t.Errorf("finding %d is %s", i, rows[i].Check)
+		}
+		requireHash(t, rows[i], []byte(strings.TrimSpace(key)))
 	}
-	if jsonRows[0].Evidence.G("sha256") == jsonRows[1].Evidence.G("sha256") {
+	if rows[0].Evidence.G("sha256") == rows[1].Evidence.G("sha256") {
 		t.Error("different JSON keys have the same hash")
 	}
 }
@@ -139,15 +134,44 @@ func TestJSONHashesIgnoreSurroundingContent(t *testing.T) {
 		`{"private_key":` + string(value) + `,"project":"first"}`,
 		"{\n  \"project\": \"second\",\n  \"private_key\": " + string(value) + "\n}",
 	} {
-		found := false
-		for _, row := range scanText(t, "/etc/credentials.json", raw) {
-			if row.Check == "secrets.private-key-json" {
-				requireHash(t, row, []byte(key))
-				found = true
-			}
+		rows := scanText(t, "/etc/credentials.json", raw)
+		if len(rows) != 1 || rows[0].Check != "secrets.private-key-json" {
+			t.Fatalf("want one JSON key finding, got %+v", rows)
 		}
-		if !found {
-			t.Fatal("JSON key was not detected")
+		requireHash(t, rows[0], []byte(strings.TrimSpace(key)))
+	}
+}
+
+// The same key saved on its own, pasted into a service account file and compiled into a binary
+// has the same hash in all three, and the same key id.
+func TestKeyHashSameInEveryObject(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemKey := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})
+	account, err := json.Marshal(map[string]string{"type": "service_account", "private_key": string(pemKey)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elf := "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 600) + string(pemKey) + "\x00"
+	var got []model.Finding
+	for path, contents := range map[string]string{"/etc/keys/ec.key": string(pemKey),
+		"/etc/app/service-account.json": string(account), "/usr/bin/fwupdate": elf} {
+		rows := scanText(t, path, contents)
+		if len(rows) != 1 {
+			t.Fatalf("%s: want one finding, got %+v", path, rows)
+		}
+		requireHash(t, rows[0], bytes.TrimSpace(pemKey))
+		got = append(got, rows[0])
+	}
+	for _, r := range got[1:] {
+		if r.Evidence.G("key_id") != got[0].Evidence.G("key_id") || r.Evidence.G("grade") != "flagged" {
+			t.Errorf("%s: key_id %v grade %v, want %v flagged", r.Path, r.Evidence.G("key_id"), r.Evidence.G("grade"), got[0].Evidence.G("key_id"))
 		}
 	}
 }

@@ -9,8 +9,11 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -283,5 +286,54 @@ func TestEmbeddedLocation(t *testing.T) {
 		if tc.section != "" && w.SectionOffset != 37 {
 			t.Errorf("%s: section offset %d, want 37", tc.name, w.SectionOffset)
 		}
+	}
+}
+
+// Each path a key turns up at says what holds it there: a binary or library, a service account
+// file, a PEM or DER file.
+func TestFoundIn(t *testing.T) {
+	root := t.TempDir()
+	k := ecKey(t, elliptic.P256())
+	der, _ := x509.MarshalECPrivateKey(k)
+	pemKey := pemOf("EC PRIVATE KEY", der)
+	pub, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	account, _ := json.Marshal(map[string]string{"type": "service_account", "private_key": string(pemKey)})
+	other, _ := json.Marshal(map[string]string{"private_key": string(pemKey)})
+	writeFile(t, root, "usr/bin/fwupdate", elfOf(3, der))
+	writeFile(t, root, "usr/lib/libfw.so.1", elfOf(3, der))
+	writeFile(t, root, "etc/keys/ec.key", pemKey)
+	writeFile(t, root, "etc/app/service-account.json", account)
+	writeFile(t, root, "etc/app/other.json", other)
+	writeFile(t, root, "etc/der/ec.pub.der", pub)
+
+	_, inv := collect(t, root)
+	row := rowFor(inv, "/usr/bin/fwupdate")
+	if row == nil {
+		t.Fatal("no row for the key")
+	}
+	want := map[string]string{
+		"/etc/app/other.json":           "JSON",
+		"/etc/app/service-account.json": "Service account",
+		"/etc/der/ec.pub.der":           "DER public key",
+		"/etc/keys/ec.key":              "PEM private key",
+		"/usr/bin/fwupdate":             "Binary",
+		"/usr/lib/libfw.so.1":           "Library",
+	}
+	got := map[string]string{}
+	var order []string
+	for _, f := range row.G("found_in").([]any) {
+		at := f.(*pyjson.Obj)
+		var forms []string
+		for _, x := range at.G("forms").([]any) {
+			forms = append(forms, x.(string))
+		}
+		got[at.G("path").(string)] = strings.Join(forms, ",")
+		order = append(order, at.G("path").(string))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("found_in = %v, want %v", got, want)
+	}
+	if !sort.StringsAreSorted(order) {
+		t.Errorf("found_in not by path: %v", order)
 	}
 }

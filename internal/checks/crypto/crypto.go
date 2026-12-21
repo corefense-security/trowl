@@ -16,6 +16,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -77,6 +79,7 @@ type key struct {
 	bits       int
 	kinds      map[string]bool
 	paths      map[string]bool
+	forms      map[string]map[string]bool // what holds it at each path, such as "PEM certificate" or "Binary"
 	encrypted  bool
 	cert       *certInfo // the first certificate for this key, by path
 	certPath   string
@@ -146,8 +149,10 @@ func (c *Collector) Scan(imagePath, real string) {
 	if IsELFFile(real) {
 		found, sha, _ := scanELF(real)
 		keys := make([]keyInfo, len(found))
+		form := elfForm(imagePath)
 		for i, e := range found {
 			keys[i] = e.key
+			keys[i].form = form
 		}
 		c.record(imagePath, keys, sha, func(i int, id string) {
 			e := found[i]
@@ -174,6 +179,16 @@ func (c *Collector) Scan(imagePath, real string) {
 	c.record(imagePath, parseFile(imagePath, data), hex.EncodeToString(sum[:]), nil)
 }
 
+var sharedObject = regexp.MustCompile(`\.so(\.[0-9]+)*$`)
+
+// elfForm says whether a binary is a shared library or an executable, by its name.
+func elfForm(imagePath string) string {
+	if sharedObject.MatchString(path.Base(imagePath)) {
+		return "Library"
+	}
+	return "Binary"
+}
+
 // record adds what one file held. sha is the file's hash: a file with enough certificates is a
 // trust store, a CA bundle file or a library with its roots compiled in, and copies of it count
 // once. each, if set, is told the row every item went to.
@@ -197,6 +212,9 @@ func (c *Collector) record(imagePath string, found []keyInfo, sha string, each f
 		b.paths[imagePath] = true
 	}
 	for i, k := range found {
+		if store != "" && k.kind == KindCert {
+			k.form = "Trust store"
+		}
 		id := c.add(imagePath, k)
 		if store != "" && k.kind == KindCert && !seen {
 			c.keys[id].stores[store] = true
@@ -213,12 +231,18 @@ func (c *Collector) add(imagePath string, k keyInfo) string {
 	row := c.keys[id]
 	if row == nil {
 		row = &key{id: id, spki: spki, alg: k.alg, bits: k.bits, curve: k.curve,
-			kinds: map[string]bool{}, paths: map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{},
+			kinds: map[string]bool{}, paths: map[string]bool{}, forms: map[string]map[string]bool{}, secrets: map[string]bool{}, stores: map[string]bool{},
 			embedded: map[string][]copyAt{}}
 		c.keys[id] = row
 	}
 	row.kinds[k.kind] = true
 	row.paths[imagePath] = true
+	if k.form != "" {
+		if row.forms[imagePath] == nil {
+			row.forms[imagePath] = map[string]bool{}
+		}
+		row.forms[imagePath][k.form] = true
+	}
 	row.encrypted = row.encrypted || k.encrypted
 	row.sk = row.sk || k.sk
 	if k.keystore != "" {
@@ -266,7 +290,7 @@ func (c *Collector) AddSigner(s Signer) {
 		paths[p] = true
 	}
 	c.keys[id] = &key{id: id, alg: s.Alg, bits: s.Bits, curve: s.Curve,
-		kinds: map[string]bool{KindModuleSigner: true}, paths: paths,
+		kinds: map[string]bool{KindModuleSigner: true}, paths: paths, forms: map[string]map[string]bool{},
 		secrets: map[string]bool{}, stores: map[string]bool{}, embedded: map[string][]copyAt{}, signer: &s}
 }
 
@@ -392,6 +416,15 @@ func sectionOffset(l Location) any {
 	return l.SectionOffset
 }
 
+// foundIn lists every path the key is at with what holds it there, by path.
+func (k *key) foundIn() []any {
+	out := []any{}
+	for _, p := range sortedKeys(k.paths) {
+		out = append(out, pyjson.O("path", p, "forms", anyList(sortedKeys(k.forms[p]))))
+	}
+	return out
+}
+
 // embeddedIn lists every copy of the key inside a binary, by path and then offset.
 func (k *key) embeddedIn() []any {
 	out := []any{}
@@ -426,7 +459,7 @@ func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 		"bits", orNil(k.bits), "curve", orNil(k.curve), "label", k.label(),
 		"grade", g.Level, "rule", orNil(g.Rule), "why", orNil(g.Why), "note", orNil(g.Note),
 		"quantum_vulnerable", QuantumVulnerable(k.alg), "quantum_safe", QuantumSafe(k.alg), "spki_sha256", orNil(k.spki),
-		"paths", anyList(sortedKeys(k.paths)), "private_key", k.kinds[KindPrivate], "encrypted", k.encrypted,
+		"paths", anyList(sortedKeys(k.paths)), "found_in", k.foundIn(), "private_key", k.kinds[KindPrivate], "encrypted", k.encrypted,
 		"secret_sha256", anyList(sortedKeys(k.secrets)), "test_material", k.testMaterial(),
 		"trust_store", len(k.stores) > 0, "certificate", cert, "embedded", k.embeddedIn(),
 		"pgp", k.pgpObj(), "security_key", k.sk, "keystore", orNil(k.keystore),

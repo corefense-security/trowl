@@ -230,6 +230,8 @@ export interface CryptoKey {
   quantum_vulnerable: boolean;
   spki_sha256: string | null;
   paths: string[];
+  /** Every path with what holds the key there: "Binary", "Library", "Service account", "JWK", "PEM certificate"... Absent in older reports. */
+  found_in?: { path: string; forms: string[] }[];
   private_key: boolean;
   encrypted: boolean;
   /** Hashes of the secrets.private-key findings for this key. */

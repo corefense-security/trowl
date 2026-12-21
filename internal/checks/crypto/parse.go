@@ -50,6 +50,7 @@ type keyInfo struct {
 	sk        bool     // an SSH key held on a FIDO security key
 	pgp       *pgpInfo // set for OpenPGP keys
 	keystore  string   // set for keys read out of a PKCS#12 file: its format
+	form      string   // what holds it, such as "PEM certificate" or "Service account"
 }
 
 type certInfo struct {
@@ -574,7 +575,7 @@ var privateLabels = map[string]bool{
 
 type pemBlock struct {
 	label string
-	text  []byte // from BEGIN to the end of END, as secrets hashes it
+	text  []byte // from BEGIN to the end of END
 }
 
 func pemBlocks(data []byte) []pemBlock {
@@ -714,46 +715,80 @@ func sshPublicKeys(data []byte) []keyInfo {
 var derExts = map[string]bool{".der": true, ".crt": true, ".cer": true}
 
 // parseFile finds every key and certificate in a file's contents.
+// nouns name a key's kind in its form: "PEM private key", "DER certificate".
+var nouns = map[string]string{KindPrivate: "private key", KindCert: "certificate", KindCSR: "certificate request",
+	KindPublic: "public key", KindSSHPublic: "SSH public key", KindPGPPublic: "PGP public key", KindDHParams: "DH parameters"}
+
+var serviceAccount = regexp.MustCompile(`"type"\s*:\s*"service_account"`)
+
+// pemForm says what holds a PEM block: a key pasted into JSON, its newlines escaped, is in a
+// service account file or other JSON.
+func pemForm(data []byte, b pemBlock, k keyInfo) string {
+	if !bytes.Contains(b.text, []byte("\n")) && bytes.Contains(b.text, []byte(`\n`)) {
+		if serviceAccount.Match(data) {
+			return "Service account"
+		}
+		return "JSON"
+	}
+	if b.label == "OPENSSH PRIVATE KEY" {
+		return "OpenSSH private key"
+	}
+	return "PEM " + nouns[k.kind]
+}
+
+// formed sets the form of each key read from one source.
+func formed(ks []keyInfo, form string) []keyInfo {
+	for i := range ks {
+		ks[i].form = form
+	}
+	return ks
+}
+
 func parseFile(imagePath string, data []byte) []keyInfo {
 	var out []keyInfo
 	blocks := pemBlocks(data)
 	for _, b := range blocks {
 		if strings.HasPrefix(b.label, "PGP ") && strings.HasSuffix(b.label, " KEY BLOCK") {
-			out = append(out, pgpArmored(b.text)...)
+			out = append(out, formed(pgpArmored(b.text), "PGP armored key")...)
 			continue
 		}
 		if k, ok := fromPEM(b); ok {
+			k.form = pemForm(data, b, k)
 			out = append(out, k)
 		}
 	}
 	if len(blocks) == 0 && isPGPKeyring(data) {
-		out = append(out, pgpPackets(data, true)...)
+		out = append(out, formed(pgpPackets(data, true), "PGP keyring")...)
 	}
 	if k, _, ok := gnupgKey(data); ok {
+		k.form = "GnuPG key"
 		out = append(out, k)
 	}
 	if k, ok := dropbearKey(data); ok {
+		k.form = "Dropbear key"
 		out = append(out, k)
 	}
-	out = append(out, jwkKeys(data)...)
-	out = append(out, ssh2PublicKeys(data)...)
+	out = append(out, formed(jwkKeys(data), "JWK")...)
+	out = append(out, formed(ssh2PublicKeys(data), "SSH2 public key")...)
 	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 {
 		if items, ok := pfxItems(data); ok {
-			return append(out, items...)
+			return append(out, formed(items, "PKCS#12")...)
 		}
 	}
-	out = append(out, puttyKeys(data)...)
+	out = append(out, formed(puttyKeys(data), "PuTTY key")...)
 	if isSSHPublicFile(imagePath) {
-		out = append(out, sshPublicKeys(data)...)
+		out = append(out, formed(sshPublicKeys(data), "SSH public key")...)
 	}
 	if len(blocks) == 0 && len(data) > 0 && data[0] == 0x30 {
 		// A file that is exactly one DER object: a private or public key, certificate, request
 		// or DH parameters, held to the same checks as one found inside a binary. A certificate
 		// those checks turn down (an algorithm Trowl doesn't know) is still read by its extension.
 		if k, ok := derObject(data); ok {
+			k.form = "DER " + nouns[k.kind]
 			out = append(out, k)
 		} else if derExts[strings.ToLower(path.Ext(imagePath))] {
 			if k, ok := parseCert(data); ok {
+				k.form = "DER certificate"
 				out = append(out, k)
 			}
 		}
