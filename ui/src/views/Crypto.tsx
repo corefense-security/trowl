@@ -1,4 +1,4 @@
-import { ChevronRight, TriangleAlert, X } from "lucide-react";
+import { ChevronRight, Download, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
 import { isHostKey, KEY_CHECKS, keyOf, secretsOf, type Secret } from "../secrets";
@@ -688,6 +688,12 @@ export default function Crypto({ r }: { r: Report }) {
           {inv && <Switch label="Quantum safe" on={qsafe} onChange={setQsafe} title="Only keys built to resist a quantum computer: ML-DSA, SLH-DSA, ML-KEM and their composite forms, LMS, XMSS, and pre-standard schemes such as Falcon" />}
           <span className="spacer" />
           <span className="muted num" title="Keys and secrets; a trust store counts its certificates">{shown.toLocaleString()} of {total.toLocaleString()}</span>
+          {r.cbom && (
+            // The CBOM sits beside index.html, so a relative link finds it.
+            <a className="fchip" href={r.cbom} download style={{ textDecoration: "none" }} title="Every algorithm, key and certificate as a CycloneDX CBOM">
+              <Download size={13} /> CBOM
+            </a>
+          )}
         </div>
         <div className="table-wrap">
           <table className="cr-table">
