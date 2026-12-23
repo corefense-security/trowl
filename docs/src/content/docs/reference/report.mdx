@@ -58,9 +58,7 @@ The top-level keys are:
 | `crypto_inventory` | Every key and certificate with its grade, and the trust stores. `null` in an SBOM-only scan |
 | `overview` | The AI summary if a model ran |
 
-## Secrets and crypto
-
-[Secrets & Keys](../../features/secrets/) explains these checks.
+## Secrets and keys
 
 ### Findings
 
@@ -68,14 +66,13 @@ The top-level keys are:
 
 | Check | Raised for |
 | --- | --- |
-| `secrets.private-key` | Each private key in a file or binary, except known library test keys |
-| `secrets.baked-host-key` | An SSH or Dropbear host key at its standard path. Its `sha256` covers the whole file |
-| `secrets.aws-access-key` `secrets.github-token` `secrets.gitlab-token` `secrets.slack-token` `secrets.google-api-key` | Each matched token |
+| `secrets.private-key` | Each private key in a file or binary, except known library test keys. A host key at its standard path has `host_key: true` |
 | `secrets.private-key-json` | A PEM key in a `"private_key"` JSON field |
+| `secrets.aws-access-key`<br />`secrets.github-token`<br />`secrets.gitlab-token`<br />`secrets.slack-token`<br />`secrets.google-api-key` | Each matched token |
 | `crypto.weak-key` | A key, certificate, request or DH parameters graded broken. Private keys and module signers are left out |
 | `crypto.flagged-key` | The same, graded flagged |
 | `crypto.weak-cert-signature` | A certificate, not self-signed, signed with MD2, MD5 or SHA-1 |
-| `crypto.expired-cert` | A certificate past its `notAfter` date on the scan date |
+| `crypto.expired-cert` | A certificate whose `notAfter` time is before the scan time |
 | `crypto.expiring-cert` | A certificate that expires within the policy's warning window, 90 days by default |
 | `crypto.trust-store` | A file with more than 20 certificates. Copies with the same contents share one finding |
 | `crypto.module-signer` | Each kernel module signing key, whatever its grade |
@@ -84,30 +81,58 @@ The top-level keys are:
 
 Private keys never get a `crypto.*` finding. Their grade sits in the `secrets.private-key` evidence. Keys in trust stores and known library test keys get no finding of their own either.
 
-The expiry findings' `evidence` adds `not_after`, `days_left`, `cert_sha256`, `paths` and `test_material`. `days_left` counts from the scan date and is negative once the certificate has expired.
+#### Secret evidence
 
-A `secrets.private-key` finding's `evidence` holds:
+A `secrets.private-key` or `secrets.private-key-json` finding's `evidence` holds:
 
 <div style={{ overflowX: 'auto' }}>
 
 | Field | Contents |
 | --- | --- |
-| `sha256` | SHA-256 of the key's bytes as they sit in the file |
+| `sha256` | SHA-256 of the key, as listed under [Hashes](../../features/secrets/#hashes) |
 | `offset` | Byte offset of the key in the file |
-| `encrypted` | Whether the key is passphrase-protected |
+| `encrypted` | Whether the key is passphrase-protected. Absent when Trowl can't tell |
 | `embedded` | Whether the key was found inside a binary |
-| `format` `section` | For a key in a binary: `PEM`, `DER`, `PKCS#12` or `JWK`, and the ELF section |
-| `alg` `bits` `curve` | The key's algorithm, size and curve |
+| `format`<br />`section` | For a key in a binary: `PEM`, `DER`, `PKCS#12` or `JWK`, and the ELF section |
+| `host_key` | `true` for a key at an SSH or Dropbear host key path. Absent otherwise |
+| `alg`<br />`bits`<br />`curve` | The key's algorithm, size and curve |
 | `spki_sha256` | SHA-256 of the key's SubjectPublicKeyInfo |
 | `key_id` | The key's `id` in `crypto_inventory.keys` |
-| `grade` `rule` | The grade and the policy rule behind it |
+| `grade`<br />`rule` | The grade and the policy rule behind it |
 | `test_material` | Whether the path is under a test directory |
 
 </div>
 
+:::note
 Token findings carry `offset` and `sha256` only.
+:::
+
+#### Crypto evidence
+
+`crypto.weak-key`, `crypto.flagged-key` and the certificate findings carry the key's details:
+
+<div style={{ overflowX: 'auto' }}>
+
+| Field | Contents |
+| --- | --- |
+| `kind` | What the key was found as, as in `crypto_inventory.keys` |
+| `alg`<br />`bits`<br />`curve` | The key's algorithm, size and curve |
+| `grade`<br />`rule`<br />`ref`<br />`ref_url` | The grade, the policy rule, the guidance it follows and where that is published |
+| `spki_sha256` | SHA-256 of the key's SubjectPublicKeyInfo |
+| `is_ca`<br />`self_signed`<br />`not_after` | For a certificate: whether it is a CA, whether it is self-signed, and its expiry date |
+| `paths` | Every file the key appears in |
+| `test_material` | Whether every copy is under a test directory |
+| `approximate` | Whether the curve is estimated, for a module signer |
+
+</div>
+
+Certificate findings add `cert_sha256`. The expiry findings also add `days_left`, which counts from the scan date and is negative once the certificate has expired. `crypto.weak-cert-signature` adds `sig_hash`.
+
+A `crypto.trust-store` finding's `evidence` has the same fields as its entry in `crypto_inventory.trust_stores`.
 
 ### `crypto_inventory`
+
+<div style={{ overflowX: 'auto' }}>
 
 | Key | Contents |
 | --- | --- |
@@ -115,28 +140,32 @@ Token findings carry `offset` and `sha256` only.
 | `trust_stores` | One entry per distinct trust store with its `paths`, `sha256`, number of `certs`, number `expired`, counts `by_grade` and `by_alg`, and `test_material` |
 | `keys` | One row per key, worst grade first |
 
-Each row in `keys` has these fields:
+</div>
+
+Each row in `keys` has the following fields:
 
 <div style={{ overflowX: 'auto' }}>
 
 | Field | Contents |
 | --- | --- |
 | `id` | The SPKI's SHA-256, or `sha256:` and the hash of the key's encoding when it has no SPKI |
-| `kind` `kinds` | What the key was found as, and every kind it turned up as: `private-key`, `certificate`, `certificate-request`, `public-key`, `ssh-public-key`, `pgp-public-key`, `module-signer` or `dh-parameters` |
-| `alg` `bits` `curve` `label` | Algorithm, size, curve and a short name such as `RSA-2048` or `EC P-256` |
-| `grade` `rule` `why` `note` | The grade, the policy rule, its reason and any note such as `legacy only` |
-| `quantum_vulnerable` `quantum_safe` | The [quantum flags](../../features/secrets/#quantum-flags) |
+| `kind`<br />`kinds` | What the key was found as, and every kind it turned up as: `private-key`, `certificate`, `certificate-request`, `public-key`, `ssh-public-key`, `pgp-public-key`, `module-signer` or `dh-parameters` |
+| `alg`<br />`bits`<br />`curve`<br />`label` | Algorithm, size, curve and a short name such as `RSA-2048` or `EC P-256` |
+| `grade`<br />`rule`<br />`why`<br />`note` | The grade, the policy rule, its reason and any note such as `legacy only` |
+| `ref`<br />`ref_url` | The guidance the rule follows and where it is published |
+| `quantum_vulnerable`<br />`quantum_safe` | Whether the algorithm falls to or resists a quantum computer. See [Grades](../../features/secrets/#grades) |
 | `spki_sha256` | SHA-256 of the SubjectPublicKeyInfo |
 | `paths` | Every file the key appears in, or the modules a signer signed |
-| `private_key` `encrypted` | Whether a private key ships, and whether it is encrypted |
+| `found_in` | Each path with the `forms` and `kinds` the key takes there, such as `PEM private key` |
+| `private_key`<br />`encrypted` | Whether a private key ships, and whether it is encrypted |
 | `secret_sha256` | Hashes of the `secrets.private-key` findings for this key |
-| `test_material` `known_test_key` | Test material flag, and the source of a known library test key |
+| `test_material`<br />`known_test_key` | Test material flag, and the source of a known library test key |
 | `trust_store` | Whether the key is a trust store certificate |
-| `certificate` | `subject`, `issuer`, `sig_alg`, `sig_hash`, `self_signed`, `is_ca`, `not_after`, `days_left`, `expiring` and `sha256` |
-| `embedded` | Each copy in a binary: `path`, `offset`, `length`, `format`, `sha256`, `section` and `section_offset` |
+| `certificate` | `path`, `subject`, `issuer`, `sig_alg`, `sig_hash`, `self_signed`, `is_ca`, `not_after`, `days_left`, `expiring` and `sha256` |
+| `embedded` | Each copy in a binary: `path`, `offset`, `length`, `format`, `kind`, `sha256`, `section` and `section_offset` |
 | `pgp` | `fingerprint`, `version`, `uid`, `subkey` and `created` |
-| `security_key` `keystore` | An SSH key held on a FIDO security key, and `PKCS#12` for a key read from a keystore |
-| `signer` `digest` `modules` `approximate` | For a module signer: who signed, the digest, the module count and whether the curve is estimated |
+| `security_key`<br />`keystore` | An SSH key held on a FIDO security key, and `PKCS#12` for a key read from a keystore |
+| `signer`<br />`digest`<br />`modules`<br />`approximate` | For a module signer: who signed, the digest, the module count and whether the curve is estimated |
 
 </div>
 
