@@ -4,6 +4,7 @@ import (
 	"encoding/asn1"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Public key algorithm OIDs. The post-quantum ones come from NIST's CSOR registry, LMS from
@@ -318,4 +319,72 @@ func sshAlg(name string) string {
 		return "ML-DSA-44+Ed25519"
 	}
 	return "unknown (" + name + ")"
+}
+
+// algOIDs maps a key algorithm's report name to its OID, built from the tables above. DH and
+// Elgamal are left out: DH has two OIDs and Elgamal has none in X.509.
+var algOIDs = sync.OnceValue(func() map[string]string {
+	m := map[string]string{
+		"RSA": oidRSA.String(), "RSA-PSS": oidRSAPSS.String(), "DSA": oidDSA.String(),
+		"EC": oidEC.String(), "X25519": oidX25519.String(), "X448": oidX448.String(),
+		"Ed25519": oidEd25519.String(), "Ed448": oidEd448.String(),
+	}
+	add := func(oid asn1.ObjectIdentifier) {
+		if name := pqAlg(oid); name != "" {
+			if _, ok := m[name]; !ok {
+				m[name] = oid.String()
+			}
+		}
+	}
+	for _, oid := range []asn1.ObjectIdentifier{oidLMS, oidXMSS, oidXMSSMT} {
+		add(oid)
+	}
+	for n := 17; n <= 46; n++ {
+		add(append(append(asn1.ObjectIdentifier{}, oidSigPrefix...), n))
+	}
+	for n := 1; n <= 3; n++ {
+		add(append(append(asn1.ObjectIdentifier{}, oidKEMPrefix...), n))
+	}
+	for n := range compositeMLDSA {
+		add(append(append(asn1.ObjectIdentifier{}, oidPKIXAlgs...), n))
+	}
+	for _, p := range preStandard {
+		if _, ok := m[p.name]; !ok {
+			m[p.name] = p.arc
+		}
+	}
+	return m
+})
+
+// AlgOID returns the OID of a key algorithm by its report name, or "" when it has none or
+// several. GOST picks its OID by key size.
+func AlgOID(alg string, bits int) string {
+	for oid, g := range gost {
+		if g.name == alg && g.bits == bits {
+			return oid
+		}
+	}
+	return algOIDs()[alg]
+}
+
+// CurveOID returns a named curve's OID by its report name, or "".
+func CurveOID(name string) string {
+	for oid, c := range curves {
+		if c.name == name {
+			return oid
+		}
+	}
+	return ""
+}
+
+// SigAlgOID returns the OID of a signature algorithm by its key algorithm and digest, or "".
+func SigAlgOID(alg, digest string) string {
+	best := ""
+	for oid, v := range sigAlgs {
+		// Prefer the PKCS #1 and X9.62 arcs over the old OIW ones.
+		if v[0] == alg && v[1] == digest && (best == "" || !strings.HasPrefix(oid, "1.3.14.")) {
+			best = oid
+		}
+	}
+	return best
 }

@@ -350,5 +350,7 @@ export interface Report {
   cves?: CveSection | null;
   /** Every key and certificate in the image, graded. null without an image; missing in older reports. */
   crypto_inventory?: CryptoInventory | null;
+  /** The CBOM file written beside the report. null when there was nothing to put in it; missing in older reports. */
+  cbom?: string | null;
   overview?: { points: { topic: string; text: string }[]; model: string; label: string } | null;
 }
