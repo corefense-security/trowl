@@ -60,6 +60,7 @@ export default defineConfig({
 					label: 'Capabilities',
 					items: [
 						{ slug: 'features/hardening' },
+						{ slug: 'features/secrets' },
 						{ slug: 'features/sbom' },
 						{ slug: 'features/cves-vex' },
 					],

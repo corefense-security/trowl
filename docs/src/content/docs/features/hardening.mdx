@@ -1,16 +1,17 @@
 ---
 title: Hardening checks
-description: Binary, kernel, mount and secrets checks.
+description: Binary, kernel and mount checks.
 sidebar:
   order: 1
 ---
 
-Trowl inspects the built image for missing security protections and sensitive files accidentally left behind. These checks cover:
+Trowl inspects the built image for missing security protections. These checks cover:
 
 - Compiler and linker hardening on every executable and shared library.
 - Kernel configuration and module signatures.
 - Mount flags in `/etc/fstab`.
-- Private keys, shared host keys and API tokens.
+
+Private keys, host keys, tokens and the strength of every key are covered in [Secrets & Keys](../secrets/).
 
 
 ## Binaries
@@ -87,6 +88,8 @@ Trowl lists every module under `/lib/modules`, including compressed `.ko.xz`, `.
 | `Signed` | Whether signature metadata is appended (checks the 28-byte `~Module signature appended~\n` end marker and preceding 12-byte trailer after decompression; does not verify the signature). |
 | `Built for` | Kernel version from `vermagic`, with a warning if it differs from the image's kernel. |
 
+Trowl also reads who signed each module and grades the signing key. See [Kernel module signers](../secrets/#kernel-module-signers).
+
 ## Mount flags
 
 ![Mount flags page with the missing flags for each fstab entry](../../../assets/screens/mount-flags.png)
@@ -116,16 +119,3 @@ If `/etc/fstab` is absent, Trowl reports `fstab.missing` to indicate that mount 
 :::note:::
 Mounts created by systemd `.mount` units or an initramfs are not checked yet.
 :::
-
-## Secrets
-
-Trowl scans every file up to **4 MiB** for credentials. ELF binaries are skipped.
-
-| Finding | What Trowl matches |
-| --- | --- |
-| Private keys | PEM keys (RSA, EC, DSA, Ed25519, PKCS#8), OpenSSH and PuTTY keys. Each is marked encrypted or unencrypted. |
-| Baked host keys | `/etc/ssh/ssh_host_*_key` and `/etc/dropbear/dropbear_*_host_key`. Every device flashed with the image shares that identity. |
-| Cloud and SaaS tokens | AWS access key IDs, GitHub, GitLab and Slack tokens, and Google API keys. |
-| Keys in JSON | A `"private_key"` field holding a PEM key, as in cloud service account files. |
-
-The report stores a `SHA-256` hash of each secret it reads, so the same secret can be identified across images. Secret values are never stored in the report.

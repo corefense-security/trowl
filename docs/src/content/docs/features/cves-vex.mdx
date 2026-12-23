@@ -2,7 +2,7 @@
 title: CVEs and VEX
 description: How Trowl matches userland and kernel CVEs, and clears kernel CVEs that don't apply to your build.
 sidebar:
-  order: 3
+  order: 4
 ---
 
 import KernelVexFlow from '../../../components/KernelVexFlow.astro';
@@ -150,7 +150,7 @@ All fingerprints are validated when loaded. Missing required fields, malformed C
 
 ### Matching
 
-Trowl matches CPE product and version against CVE records and skips rejected CVEs. Vendor checks depend on the component source.
+Trowl matches CPE product and version against CVE records. Vendor checks depend on the component source. Rejected CVE records never match, but CVEs the SBOM lists can still be [flagged as rejected](#rejected-cves).
 
 <div style={{ overflowX: 'auto' }}>
 
@@ -179,6 +179,12 @@ Name-only matches can pick up CVEs for other projects with the same name, such a
 - **There's no version to compare,** such as a git commit or "n/a".
 
 Version matches appear as `Affected` unless the SBOM or a [VEX file](#vex-files) supplies a status. See [How Trowl reads each format](../sbom/#how-trowl-reads-each-format).
+
+### Rejected CVEs
+
+NVD marks some CVE records as Rejected. A rejected record has no affected versions, and version matching never finds it. The CVE can still reach the report when the SBOM or a VEX file lists it.
+
+Trowl flags these CVEs and keeps the status the SBOM or VEX file gives. In the dashboard the CVE ID is grey, and the Rejected filter shows them across all statuses. The CVE overlay shows Rejected (NVD) under the status. In `report.json` the row has `rejected` set to `true`.
 
 ## Kernel CVEs
 
@@ -220,7 +226,7 @@ No rebuild or SBOM list of compiled sources is required. This works with Yocto S
 | Input | Requirement |
 | --- | --- |
 | `--kernel-tree DIR` | Match the image's kernel release. A top-level Makefile mismatch stops the scan. |
-| `--kernel-config FILE` | Full `.config` only if the image has neither `/boot/config-*` nor an embedded config. Defconfigs omit defaults and are rejected. |
+| `--kernel-config FILE` | Full `.config` only if the image has neither `/boot/config-*` nor an embedded config. Always needed in an [SBOM-only scan](../sbom/#sbom-only-scans). Defconfigs omit defaults and are rejected. |
 
 </div>
 
@@ -293,13 +299,23 @@ Verdicts appear in the dashboard, in `report.json` and in `openvex.json`, which 
 
 ## VEX files
 
-Pass your own triage, or a supplier's statements, with `--vex`. Trowl reads OpenVEX (v0.2.0 and the older v0.0.x) and CycloneDX VEX JSON.
+Pass your own triage, a supplier's statements or the build's VEX with `--vex`. Trowl reads three formats:
+
+<div style={{ overflowX: 'auto' }}>
+
+| Format | Works with |
+| --- | --- |
+| OpenVEX (v0.2.0 and the older v0.0.x) | Any SBOM, or none |
+| [Yocto `.vex.json`](#yocto-vexjson) from `vex.bbclass` | A Yocto SPDX 2.2 or 3.0 SBOM from the same build |
+| CycloneDX VEX JSON | Its CycloneDX SBOM. See [Separate VEX files](../sbom/#separate-vex-files) |
+
+</div>
 
 ```sh
 trowl scan image.rootfs.ext4 --sbom image.spdx.json --kernel-tree linux --vex triage.openvex.json -o report
 ```
 
-An OpenVEX file updates statuses for CVEs Trowl has already found. It does not add CVEs and works with or without --sbom. For CycloneDX VEX, see [Separate VEX files](../sbom/#separate-vex-files).
+An OpenVEX or Yocto file updates statuses for CVEs Trowl has already found. It does not add CVEs. A file in any other format stops the scan, and so does a CycloneDX VEX without a CycloneDX SBOM. `--vex` also needs an image or an `--sbom`.
 
 ### Linking statements to components
 
@@ -319,6 +335,26 @@ Trowl links an OpenVEX product to a component by the first identifier that match
 A product with `subcomponents` is the image, so Trowl matches only its subcomponents. This is how Grype and Trivy write statements for an image. A statement on a Yocto binary package also covers the recipe that carries its CVEs.
 
 When several statements cover the same CVE on a component, the newest one wins. The scan output counts statements for CVEs Trowl didn't find and for components that aren't in the image. A file where no statement names a component in the image stops the scan.
+
+### Yocto `.vex.json`
+
+Yocto's `vex.bbclass` writes a VEX file for each image in cve-check's JSON format. It has one entry per recipe in the image, with the CVE statuses from the recipe's patches and `CVE_STATUS`.
+
+```sh
+trowl scan image.rootfs.ext4 --sbom image.spdx.tar.zst --vex image.rootfs.vex.json -o report
+```
+
+The file has no SBOM IDs. Trowl links each entry to the SBOM recipe with the same name and version. If none of its recipes is in the SBOM, the scan stops. A CycloneDX SBOM has no recipes and can't take this file.
+
+Statuses map the same way Yocto maps them into its own SPDX 3.0 VEX:
+
+| `.vex.json` status | Trowl status |
+| --- | --- |
+| `Patched` | Fixed |
+| `Ignored` | Not affected |
+| `Unpatched` | Affected |
+
+Yocto's reason for each status, such as `fixed-version` or `not-applicable-config`, is kept in the status notes.
 
 ### Precedence
 
@@ -352,4 +388,4 @@ With `--override`, Trowl's kernel verdict replaces a VEX file's status wherever 
 trowl scan image.rootfs.ext4 --sbom bom.json --kernel-tree linux --vex vex.json --override -o report
 ```
 
-Use it for VEX that the build generates rather than a person, such as the cve-check results Yocto's `meta-cyclonedx` writes. Userland CVEs always keep the file's status, because a version match can't see a patch that was backported without a version change.
+Use it for VEX that the build generates rather than a person, such as the cve-check results Yocto's `meta-cyclonedx` or `vex.bbclass` writes. Userland CVEs always keep the file's status, because a version match can't see a patch that was backported without a version change.
