@@ -24,9 +24,10 @@ import (
 	"golang.org/x/crypto/pkcs12"
 )
 
-// OpenSSL writes 2,048 iterations, Java 10,000, and Java 11 up to 100,000. The caps keep a crafted keystore from making
-// the scan derive keys for seconds. A keystore past maxIterations is treated as locked. maxBags
-// counts every bag read and every decryption tried, failed ones included.
+// OpenSSL writes 2,048 iterations, Java 10,000, and Java 11 up to 100,000. The caps keep a
+// crafted keystore from making the scan derive keys for seconds. A keystore past maxIterations
+// is treated as locked. maxBags counts every bag read and every decryption tried, failed ones
+// included. Legacy keystores decoded by x/crypto's ToPEM aren't held to either cap yet.
 const (
 	maxIterations = 100_000
 	maxBags       = 16
@@ -101,6 +102,8 @@ func parsePFX(data []byte) (pfxKeystore, bool) {
 	if ks.protected {
 		return ks, true
 	}
+	// ToPEM applies its own limits: up to 1<<20 iterations per bag and no cap on the number of
+	// bags. Reading the legacy format here would put it under maxIterations and maxBags too.
 	if blocks, err := pkcs12.ToPEM(data, ""); err == nil {
 		for _, b := range blocks {
 			switch b.Type {
