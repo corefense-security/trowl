@@ -236,9 +236,6 @@ export interface CryptoKey {
   /** Every path with what holds the key there: "Binary", "Library", "Service account", "JWK", "PEM certificate"... Absent in older reports. */
   found_in?: { path: string; forms: string[]; /** What the key is there, strongest first. Absent in older reports. */ kinds?: CryptoKind[] }[];
   private_key: boolean;
-  encrypted: boolean;
-  /** Hashes of the secrets.private-key findings for this key. */
-  secret_sha256: string[];
   /** Every copy of the key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
   embedded?: {
     path: string; offset: number; length: number; format: "PEM" | "DER" | "PKCS#12" | "JWK"; sha256: string;
@@ -255,8 +252,6 @@ export interface CryptoKey {
   pgp?: { fingerprint: string; version: number; uid: string | null; subkey: boolean; created: string } | null;
   /** An SSH key held on a FIDO security key. */
   security_key?: boolean;
-  /** "PKCS#12" when the key came out of a keystore. */
-  keystore?: string | null;
   /** Every path is under a test, tests or testdata directory. */
   test_material: boolean;
   /** Also in a CA bundle, counted under its trust store finding. */
@@ -282,7 +277,7 @@ export interface CryptoKey {
 export interface CryptoInventory {
   summary: {
     keys: number; broken: number; flagged: number; unknown: number; ok: number;
-    private_keys: number; trust_store: number; test_material: number;
+    trust_store: number;
     /** Keys libraries ship for their own tests; counted apart, like trust store certificates. Absent in older reports. */
     known_test_keys?: number;
     /** Certificates outside trust stores that have expired, or will within the policy's window. */
@@ -292,15 +287,8 @@ export interface CryptoInventory {
     paths: string[]; sha256: string; certs: number; test_material: boolean;
     /** Certificates past their notAfter on the scan date. Absent in older reports. */
     expired?: number;
-    by_grade: Partial<Record<CryptoGrade, number>>; by_alg: Record<string, number>;
   }[];
   keys: CryptoKey[];
-}
-
-/** A kernel module signing key, grouped by signer, algorithm and digest. */
-export interface ModuleSigner {
-  signer: string; alg: string; bits: number | null; curve: string | null; digest: string;
-  modules: number; approximate: boolean; grade: CryptoGrade; rule: string | null; why: string | null; note: string | null;
 }
 
 export interface KernelEntry {
@@ -353,16 +341,10 @@ export interface Report {
       config: Record<string, string | null>;
       items: {
         path: string; name: string; size: number; compressed?: boolean; signed: boolean | null;
-        signature: {
-          type: string; length: number;
-          /** Read from the PKCS#7 signature, when it is one. */
-          signer?: string; alg?: string; bits?: number | null; curve?: string | null; digest?: string; approximate?: boolean;
-        } | null;
+        signature: { type: string; length: number } | null;
         vermagic: string; vermagic_match?: boolean;
         package: string;
       }[];
-      /** Missing in older reports. */
-      signers?: ModuleSigner[];
     };
   } | null;
   cves?: CveSection | null;

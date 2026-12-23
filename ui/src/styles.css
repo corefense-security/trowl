@@ -427,8 +427,6 @@ tr.sel td { background: var(--accent-soft); }
 .verdict { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 8px 10px; font-size: 12.5px; }
 @media (max-width: 900px) { .ig-stats { grid-template-columns: 1fr; gap: 10px; } .ig-stats > div { border-left: 0; padding-left: 0; } }
 
-/* Filesystems page */
-
 /* Overview layout. Summary and stats span the page. CVE and hardening cards sit below. */
 .ov { display: grid; gap: 16px; }
 .ov-row { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; }

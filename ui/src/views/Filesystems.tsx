@@ -1,6 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import type { Route } from "../App";
 import type { Report } from "../types";
+import { secretsOf } from "../secrets";
 import { PageHead, usePage } from "../ui";
 
 type Mount = Report["fstab"][number];
@@ -25,12 +26,11 @@ function mountOf(path: string, mounts: Mount[]): string {
 }
 
 export default function Filesystems({ r, go }: { r: Report; go: (r: Route) => void }) {
-  // The secrets themselves are on the Secrets page. Here they're only counted per mount.
+  // The secrets themselves are on the Secrets page. Here they're only counted per mount, once
+  // for each mount holding a copy.
   const byMount = new Map<string, number>();
-  for (const f of r.findings) {
-    if (!f.check.startsWith("secrets.")) continue;
-    const m = mountOf(f.path, r.fstab);
-    byMount.set(m, (byMount.get(m) ?? 0) + 1);
+  for (const s of secretsOf(r)) {
+    for (const m of new Set(s.findings.map((f) => mountOf(f.path, r.fstab)))) byMount.set(m, (byMount.get(m) ?? 0) + 1);
   }
 
   const mountPage = usePage(r.fstab, null, true);

@@ -146,7 +146,7 @@ export default function App({ initial, error }: { initial: Report | null; error?
         <div className={`content ${current.id === "sbom" ? "flush" : ""}`}>
           {current.id === "overview" && <Overview r={report} go={go} />}
           {current.id === "filesystems" && <Filesystems r={report} go={go} />}
-          {current.id === "crypto" && <Crypto key={hash} r={report} params={new URLSearchParams(hash.split("?")[1] ?? "")} />}
+          {current.id === "crypto" && <Crypto key={hash} r={report} />}
           {current.id === "kernel" && <Kernel r={report} />}
           {current.id === "modules" && <Modules r={report} />}
           {current.id === "binaries" && <Binaries key={hash} binaries={report.binaries} params={new URLSearchParams(hash.split("?")[1] ?? "")} />}

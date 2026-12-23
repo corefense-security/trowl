@@ -1,10 +1,10 @@
 import { ChevronRight, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { CryptoGrade, CryptoInventory, CryptoKey, CryptoKind, Finding, Report } from "../types";
-import { KEY_CHECKS, keyOf, secretsOf, type Secret } from "../secrets";
+import { isHostKey, KEY_CHECKS, keyOf, secretsOf, type Secret } from "../secrets";
 import { Card, Donut, Dropdown, PageHead, SearchBox, Switch, usePage } from "../ui";
 
-export const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
+const GRADE: Record<CryptoGrade, { label: string; color: string; hint: string }> = {
   broken: { label: "Broken", color: "var(--critical)", hint: "Under NIST minimums: RSA, DH or Elgamal under 2048 bits, curves under 224 bits, DSA, or MD2, MD5 or SHA-1 signatures" },
   flagged: { label: "Flagged", color: "var(--warning)", hint: "Not in CNSA 1.0 or 2.0, or not in a final NIST standard" },
   unknown: { label: "Unknown", color: "var(--neutral)", hint: "Algorithm or size can't be read, such as an encrypted PKCS#8 key" },
@@ -35,10 +35,10 @@ function specFor(k: CryptoKey): { href: string; label: string } | null {
 
 type Cert = NonNullable<CryptoKey["certificate"]>;
 
-/** A warning triangle for a certificate that has expired or expires soon, else nothing. */
 /** Whether a certificate has expired or expires within the policy's window. */
 const needsWarning = (c: Cert) => c.days_left != null && (c.days_left < 0 || !!c.expiring);
 
+/** A warning triangle for a certificate that has expired or expires soon, else nothing. */
 function ExpiryWarn({ c }: { c: Cert }) {
   const d = c.days_left;
   if (d == null || !needsWarning(c)) return null;
@@ -168,8 +168,8 @@ const EXPOSURE = [
 type Exposure = (typeof EXPOSURE)[number]["id"];
 
 function exposureOf(f: Finding): Exposure {
-  const e = f.evidence as { encrypted?: boolean; embedded?: boolean; host_key?: boolean };
-  if (e.host_key) return "host";
+  const e = f.evidence as { encrypted?: boolean; embedded?: boolean };
+  if (isHostKey(f)) return "host";
   if (!KEY_CHECKS.has(f.check)) return "token";
   if (e.embedded) return "binary";
   return e.encrypted ? "encrypted" : "clear";
@@ -281,9 +281,12 @@ const SECRET_KIND: Record<string, string> = {
   "secrets.private-key": "Private key", "secrets.private-key-json": "Private key in JSON",
 };
 
+/** The finding a secret with no key shows: its private key finding if it has one. An older
+ *  report's host key also has a baked-host-key finding. */
+const leadOf = (s: Secret) => s.findings.find((f) => KEY_CHECKS.has(f.check)) ?? s.findings[0];
+
 /** The Kind column: a key finding by its check, a token by its title ("AWS access key ID"). */
-const secretKind = (f: Finding) =>
-  (f.evidence as { host_key?: boolean }).host_key ? "Baked host key" : SECRET_KIND[f.check] ?? f.title;
+const secretKind = (s: Secret) => s.findings.some(isHostKey) ? "Baked host key" : SECRET_KIND[leadOf(s).check] ?? leadOf(s).title;
 
 function useEscape(onClose: () => void) {
   useEffect(() => {
@@ -294,20 +297,22 @@ function useEscape(onClose: () => void) {
 }
 
 /** A secret that isn't a key we could read: a token, a password, a key we couldn't parse. */
-function SecretSheet({ f, onClose }: { f: Finding; onClose: () => void }) {
+function SecretSheet({ s, onClose }: { s: Secret; onClose: () => void }) {
   useEscape(onClose);
+  const f = leadOf(s);
   const e = f.evidence as SecretEv;
+  const details = [...new Set(s.findings.map((x) => x.detail).filter(Boolean))];
   return (
     <div className="overlay" onClick={onClose}>
       <aside className="sheet cve-sheet" onClick={(ev) => ev.stopPropagation()} role="dialog" aria-label={f.title}>
         <button className="icon-btn x" onClick={onClose} aria-label="Close"><X size={15} /></button>
-        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{SECRET_KIND[f.check] ?? "Token"}</div>
+        <div className="muted" style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: 0.5 }}>{s.findings.some(isHostKey) ? "Baked host key" : SECRET_KIND[f.check] ?? "Token"}</div>
         <h3>{f.title}</h3>
         <h4>Details</h4>
         <div className="kv">
           <span>Path</span><code className="vs">{f.path}</code>
           {e.offset != null && <><span>Offset</span><span className="num">0x{e.offset.toString(16)} <span className="muted">({e.offset.toLocaleString()})</span></span></>}
-          {f.detail && <><span>Detail</span><span>{f.detail}</span></>}
+          {details.length > 0 && <><span>Detail</span><span>{details.join(" ")}</span></>}
           {e.grade && <><span>Grade</span><span><GradeLabel g={e.grade} /></span></>}
           {e.alg && <><span>Key</span><span>{e.alg}{e.curve || e.bits ? ` · ${size({ bits: e.bits ?? null, curve: e.curve ?? null, approximate: false })}` : ""}</span></>}
           {e.sha256 && <><span>SHA-256</span><code className="vs">{e.sha256}</code></>}
@@ -531,7 +536,8 @@ function KeySheet({ k, order, priv, secrets, byId, keys, weakSig, onClose }: {
 }
 
 /** A secret with no inventory row. A private key finding still carries the strength it was read with. */
-function SecretRow({ f, sel, onOpen }: { f: Finding; sel: boolean; onOpen: () => void }) {
+function SecretRow({ s, sel, onOpen }: { s: Secret; sel: boolean; onOpen: () => void }) {
+  const f = leadOf(s);
   const e = f.evidence as SecretEv;
   const dash = <span className="muted">–</span>;
   return (
@@ -540,18 +546,18 @@ function SecretRow({ f, sel, onOpen }: { f: Finding; sel: boolean; onOpen: () =>
       <td>{e.alg ? <code>{e.alg}</code> : dash}</td>
       <td className="ink2">{e.alg ? size({ bits: e.bits ?? null, curve: e.curve ?? null, approximate: false }) : dash}</td>
       <td>{e.grade ? <GradeLabel g={e.grade} /> : dash}</td>
-      <td>{secretKind(f)}</td>
+      <td>{secretKind(s)}</td>
     </tr>
   );
 }
 
 type Store = CryptoInventory["trust_stores"][number];
 type Item =
-  | { t: "secret"; f: Finding; i: number }
+  | { t: "secret"; s: Secret; i: number }
   | { t: "key"; k: CryptoKey; store?: Store }
   | { t: "store"; s: Store; members: CryptoKey[] };
 
-export default function Crypto({ r, params }: { r: Report; params: URLSearchParams }) {
+export default function Crypto({ r }: { r: Report }) {
   const inv = r.crypto_inventory;
   const secrets = useMemo(() => r.findings.filter((f) => f.check.startsWith("secrets.")), [r]);
   const secretList = useMemo(() => secretsOf(r), [r]);
@@ -560,16 +566,16 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     .map((f) => [(f.evidence as { cert_sha256?: string }).cert_sha256 ?? "", f])), [r]);
   const keys = useMemo(() => inv?.keys ?? [], [inv]);
   const byId = useMemo(() => new Map(keys.map((k) => [k.id, k])), [keys]);
-  // A private key's finding lives on its key's row. What's left has no key to show.
-  const loose = useMemo(() => secrets.filter((f) => !keyOf(f, byId, keys)), [secrets, byId, keys]);
+  // A private key's findings live on its key's row. What's left has no key to show.
+  const loose = useMemo(() => secretList.filter((s) => !s.key), [secretList]);
   const [q, setQ] = useState("");
-  const [grade, setGrade] = useState(params.get("grade") ?? "all");
+  const [grade, setGrade] = useState("all");
   const [kind, setKind] = useState("all");
   // Secrets: private keys and the other secrets. All: every key and certificate.
   const [scope, setScope] = useState<"secrets" | "all">("secrets");
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<CryptoKey | null>(null);
-  const [secret, setSecret] = useState<Finding | null>(null);
+  const [secret, setSecret] = useState<Secret | null>(null);
 
   // Where each key's private key sits, from its secret findings. A key's row leads with those.
   const privAt = useMemo(() => {
@@ -594,6 +600,8 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const standalone = useMemo(() => keys.filter((k) => !k.trust_store), [keys]);
   // What the headline counts: no trust store members and no libraries' own test keys.
   const counted = useMemo(() => standalone.filter((k) => !k.known_test_key), [standalone]);
+  // The table's own rows: keys outside trust stores, and a trust store certificate whose private key ships.
+  const listed = useMemo(() => keys.filter((k) => !k.trust_store || privAt.has(k.id)), [keys, privAt]);
   const [qsafe, setQsafe] = useState(false);
 
   // Trust store members fold under their bundle, a CA bundle reads as one row until opened.
@@ -604,18 +612,19 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
         k.paths.some((p) => p.toLowerCase().includes(needle)) || !!k.certificate?.subject.toLowerCase().includes(needle) ||
         !!k.signer?.toLowerCase().includes(needle));
     // A secret's grade is its key's, when it carries one, a grade filter keeps those.
-    const matchSecret = (f: Finding) => !qsafe && (grade === "all" || (f.evidence as SecretEv).grade === grade) &&
+    const matchSecret = (s: Secret) => !qsafe && (grade === "all" || (leadOf(s).evidence as SecretEv).grade === grade) &&
       (kind === "all" || kind === "secret") &&
-      (!needle || f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle));
+      (!needle || s.findings.some((f) => f.path.toLowerCase().includes(needle) || f.title.toLowerCase().includes(needle)));
     // What the image itself carries comes first, its secrets before the keys that aren't.
     // Test material, keys in test directories and libraries' own test keys alike, goes last,
     // after the trust stores, whatever its grade.
-    const others = loose.map((f, i) => ({ t: "secret" as const, f, i })).filter((x) => matchSecret(x.f));
-    const isTest = (x: { f: Finding }) => !!(x.f.evidence as SecretEv).test_material;
-    const rows = (test: boolean, secret: boolean) => standalone.filter((k) => k.test_material === test && isSecret(k) === secret && match(k))
+    const others = loose.map((s, i) => ({ t: "secret" as const, s, i })).filter((x) => matchSecret(x.s));
+    const isTest = (x: { s: Secret }) => !!(leadOf(x.s).evidence as SecretEv).test_material;
+    const rows = (test: boolean, secret: boolean) => listed.filter((k) => k.test_material === test && isSecret(k) === secret && match(k))
       .map((k) => ({ t: "key" as const, k }));
     const out: Item[] = [...others.filter((x) => !isTest(x)), ...rows(false, true), ...rows(false, false)];
-    for (const s of inv?.trust_stores ?? []) {
+    // The Secrets view leaves trust stores out. A member whose private key ships has its own row above.
+    for (const s of scope === "all" ? inv?.trust_stores ?? [] : []) {
       const members = keys.filter((k) => k.trust_store && k.paths.some((p) => s.paths.includes(p)) && match(k));
       if (!members.length) continue;
       out.push({ t: "store", s, members });
@@ -623,7 +632,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
     }
     out.push(...rows(true, true), ...rows(true, false), ...others.filter(isTest));
     return out;
-  }, [keys, standalone, loose, inv, needle, grade, kind, qsafe, open, scope, privAt]);
+  }, [keys, listed, loose, inv, needle, grade, kind, qsafe, open, scope, privAt]);
   const page = usePage(items, `${needle}|${grade}|${kind}|${qsafe}|${scope}`, true); // fixed at 10 rows, pager always shown
 
   const pool = keys.filter(inScope);
@@ -632,7 +641,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
   const secretCount = secretList.length;
   const gradeOpts = [{ value: "all", label: "All", n: total },
     ...GRADES.map((g) => ({ value: g, label: GRADE[g].label,
-      n: count((k) => k.grade === g) + loose.filter((f) => (f.evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
+      n: count((k) => k.grade === g) + loose.filter((s) => (leadOf(s).evidence as SecretEv).grade === g).length })).filter((o) => o.n > 0)];
   const kindOpts = [{ value: "all", label: "All", n: total },
     ...(Object.keys(KIND) as CryptoKind[]).map((x) => ({ value: x, label: KIND[x], n: count((k) => k.kind === x) })).filter((o) => o.n > 0),
     ...(loose.length ? [{ value: "secret", label: "Others", n: loose.length }] : [])];
@@ -714,7 +723,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
                   </td>
                 </tr>
               ) : it.t === "secret" ? (
-                <SecretRow key={`secret:${it.i}`} f={it.f} sel={secret === it.f} onOpen={() => setSecret(it.f)} />
+                <SecretRow key={`secret:${it.i}`} s={it.s} sel={secret === it.s} onOpen={() => setSecret(it.s)} />
               ) : (
                 <tr key={`${it.store ? "in:" : ""}${it.k.id}`} className={`clickable ${it.store ? "cr-nested" : ""} ${sheet?.id === it.k.id ? "sel" : ""}`} onClick={() => setSheet(it.k)}>
                   <td className="ellipsis" style={{ maxWidth: 360 }}><Where k={it.k} store={it.store} order={order(it.k)} /></td>
@@ -732,7 +741,7 @@ export default function Crypto({ r, params }: { r: Report; params: URLSearchPara
         {items.length > 0 && page.pager}
       </div>
       {sheet && <KeySheet k={sheet} order={order(sheet)} priv={privAt.get(sheet.id)} secrets={secrets} byId={byId} keys={keys} weakSig={weakSigs.get(sheet.certificate?.sha256 ?? "")} onClose={() => setSheet(null)} />}
-      {secret && <SecretSheet f={secret} onClose={() => setSecret(null)} />}
+      {secret && <SecretSheet s={secret} onClose={() => setSecret(null)} />}
     </div>
   );
 }
