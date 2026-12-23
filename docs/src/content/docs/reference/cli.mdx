@@ -12,7 +12,7 @@ trowl scan [options] IMAGE
 trowl scan [options] --sbom FILE
 ```
 
-Scans an image and writes `index.html`, `report.json` and `openvex.json` to the output folder. Without an image, it scans the SBOM alone. See [SBOM-only scans](../../features/sbom/#sbom-only-scans).
+Scans an image and writes `index.html`, `report.json` and `openvex.json` to the output folder, plus `cbom.json` when it finds keys or certificates. Without an image, it scans the SBOM alone. See [SBOM-only scans](../../features/sbom/#sbom-only-scans).
 
 | Option | Description |
 | --- | --- |
