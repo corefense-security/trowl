@@ -166,7 +166,7 @@ a { color: var(--accent); }
 
 /* ---------- cards & dashboard ---------- */
 .grid { display: grid; gap: 16px; grid-template-columns: repeat(12, 1fr); }
-.span-12 { grid-column: span 12; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; }
+.span-12 { grid-column: span 12; } .span-7 { grid-column: span 7; } .span-5 { grid-column: span 5; } .span-6 { grid-column: span 6; }
 .card { background: var(--surface); border: 1px solid var(--ring); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 18px; min-width: 0; }
 .card-h { display: flex; align-items: baseline; gap: 8px; margin-bottom: 14px; }
 .card-h h2 { font-size: 14px; margin: 0; font-weight: 650; }
@@ -276,7 +276,7 @@ pre.ev { background: var(--surface-2); padding: 10px; border-radius: 8px; font-s
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 @media (max-width: 1100px) {
-  .span-7, .span-5 { grid-column: span 12; }
+  .span-7, .span-5, .span-6 { grid-column: span 12; }
 }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
@@ -426,10 +426,6 @@ tr.sel td { background: var(--accent-soft); }
 .comp-src code { font-size: 11px; }
 .verdict { border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 8px 10px; font-size: 12.5px; }
 @media (max-width: 900px) { .ig-stats { grid-template-columns: 1fr; gap: 10px; } .ig-stats > div { border-left: 0; padding-left: 0; } }
-
-/* Filesystems page */
-.fs-none { display: grid; gap: 4px; font-size: 13px; padding: 4px 0; }
-.fs-detail { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 12.5px; }
 
 /* Overview layout. Summary and stats span the page. CVE and hardening cards sit below. */
 .ov { display: grid; gap: 16px; }
@@ -638,3 +634,34 @@ code.cmd { color: var(--accent); background: var(--accent-soft); padding: 0 4px;
 
 /* The overlay's Status cell when trowl and the SBOM disagree, with one labelled line each. */
 .st-stack { display: grid; gap: 4px; }
+
+/* Secrets */
+.fs-count { background: none; border: 0; padding: 0 4px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.fs-count:hover { color: var(--ink); }
+.cr-flags { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 8px; }
+.cr-q.safe { color: var(--good); box-shadow: inset 0 0 0 1px var(--good); }
+.cr-q.unsafe { color: var(--critical); box-shadow: inset 0 0 0 1px var(--critical); }
+.cr-q.test { color: var(--violet); box-shadow: inset 0 0 0 1px var(--violet); }
+.cr-found { flex-wrap: wrap; gap: 6px; }
+.cr-found > code:first-of-type { flex: 1 1 auto; min-width: 0; word-break: break-all; }
+.cr-forms { display: flex; flex-wrap: wrap; gap: 4px; }
+.cr-found .cr-hash, .cr-found .cr-line { flex-basis: 100%; font-size: 12px; }
+.cr-found > .cr-chev { flex: none; }
+.cr-found.clickable { cursor: pointer; }
+.cr-ref { margin-left: 8px; font-size: 11.5px; text-decoration: none; white-space: nowrap; }
+a.cr-ref:hover { color: var(--accent); }
+.cr-warn { display: inline-flex; align-self: center; margin-right: 4px; }
+.cr-found.clickable:hover, .cr-found.clickable:focus-visible { background: var(--hover); }
+.cr-more { flex-basis: 100%; cursor: auto; margin-top: 4px; }
+.cr-spec { margin-left: 8px; white-space: nowrap; font-size: 11.5px; color: var(--muted); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.cr-spec:hover { color: var(--ink); }
+.cr-embed + .cr-embed { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--ring); }
+.cr-cont td { padding-top: 6px; padding-bottom: 6px; }
+.cr-store td { background: var(--surface-2); }
+.cr-store-h { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.cr-store-h code { font-size: 12px; }
+.cr-chev { color: var(--muted); transition: transform 0.15s; }
+.cr-chev.down { transform: rotate(90deg); }
+.cr-nested td:first-child { padding-left: 34px; }
+.cr-path { font-size: 12px; padding: 3px 0; word-break: break-all; }
+@media (prefers-reduced-motion: reduce) { .cr-chev { transition: none; } }

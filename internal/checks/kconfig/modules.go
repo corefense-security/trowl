@@ -61,22 +61,34 @@ func readModule(path string) ([]byte, bool) {
 	return data, true
 }
 
-func signature(data []byte) *pyjson.Obj {
+// signature reads the module_signature trailer. For a PKCS#7 signature (id_type 2, what
+// sign-file writes) it also returns who signed the module and how.
+func signature(data []byte) (*pyjson.Obj, *moduleSigner) {
 	n := len(sigMagic)
 	if !bytes.HasSuffix(data, sigMagic) || len(data) < n+12 {
-		return nil
+		return nil, nil
 	}
 	s := data[len(data)-n-12 : len(data)-n]
 	idType := s[2]
 	sigLen := binary.BigEndian.Uint32(s[8:12])
 	if sigLen == 0 || int(sigLen) > len(data) {
-		return nil
+		return nil, nil
 	}
 	t, ok := idTypes[idType]
 	if !ok {
 		t = fmt.Sprintf("type %d", idType)
 	}
-	return pyjson.O("type", t, "length", int(sigLen))
+	obj := pyjson.O("type", t, "length", int(sigLen))
+	end := len(data) - n - 12
+	if idType != 2 || int(sigLen) > end {
+		return obj, nil
+	}
+	signer, ok := parsePKCS7(data[end-int(sigLen) : end])
+	if !ok {
+		return obj, nil
+	}
+	signer.set(obj)
+	return obj, &signer
 }
 
 func modinfo(data []byte) map[string]string {
@@ -162,6 +174,7 @@ func ScanModules(rootfs string, config Config, kernelVersion string) *pyjson.Obj
 		}
 	}
 	py.SortPaths(paths)
+	var signers []moduleSigner
 	for _, path := range paths {
 		rel, _ := filepath.Rel(root, path)
 		rel = "/lib/modules/" + rel
@@ -175,7 +188,10 @@ func ScanModules(rootfs string, config Config, kernelVersion string) *pyjson.Obj
 			continue
 		}
 		info := modinfo(data)
-		sig := signature(data)
+		sig, signer := signature(data)
+		if signer != nil {
+			signers = append(signers, *signer)
+		}
 		vermagic := info["vermagic"]
 		name := info["name"]
 		if name == "" {
@@ -200,5 +216,10 @@ func ScanModules(rootfs string, config Config, kernelVersion string) *pyjson.Obj
 			cfg.Set(k, nil)
 		}
 	}
-	return pyjson.O("mode", SigningMode(config), "config", cfg, "items", items)
+	for _, k := range []string{"MODULE_SIG_HASH", "MODULE_SIG_KEY_TYPE_RSA", "MODULE_SIG_KEY_TYPE_ECDSA"} {
+		if v, ok := config[k]; ok {
+			cfg.Set(k, v)
+		}
+	}
+	return pyjson.O("mode", SigningMode(config), "config", cfg, "items", items, "signers", aggregateSigners(signers))
 }

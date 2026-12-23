@@ -129,7 +129,7 @@ func TestOverviewFactsSBOM(t *testing.T) {
 	r := res.Report
 	sb, _ := r.G("sbom").(*pyjson.Obj)
 	cv, _ := r.G("cves").(*pyjson.Obj)
-	facts := overviewFacts(nil, nil, nil, sb, cv, false)
+	facts := overviewFacts(nil, nil, nil, sb, cv, nil, false)
 	sv, _ := facts.G("1. SBOM and vulnerabilities").(*pyjson.Obj)
 	if sv == nil {
 		t.Fatal("no SBOM facts")
