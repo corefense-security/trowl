@@ -1,6 +1,6 @@
 ---
 title: Trowl
-description: Trowl is an open-source, post-build security scanner for embedded Linux images. It finds hardening gaps, known CVEs and SBOM discrepancies in Yocto images, and assigns VEX statuses to kernel CVEs.
+description: Trowl is an open-source, post-build security scanner for embedded Linux images. It finds hardening gaps, known CVEs, leaked secrets, weak and quantum-vulnerable crypto, and SBOM discrepancies in Yocto images, and assigns VEX statuses to kernel CVEs.
 head:
   - tag: title
     content: Trowl - Security scanner for embedded Linux images.
@@ -23,7 +23,7 @@ head:
           {
             "@type": "SoftwareApplication",
             "name": "Trowl",
-            "description": "Open-source, post-build security scanner for embedded Linux images. Finds hardening gaps, known CVEs and SBOM discrepancies, and assigns VEX statuses to kernel CVEs.",
+            "description": "Open-source, post-build security scanner for embedded Linux images. Finds hardening gaps, known CVEs, leaked secrets, weak and quantum-vulnerable crypto, and SBOM discrepancies, and assigns VEX statuses to kernel CVEs.",
             "url": "https://trowl.dev/",
             "applicationCategory": "SecurityApplication",
             "operatingSystem": "Linux",
@@ -38,7 +38,7 @@ template: splash
 editUrl: false
 hero:
   title: Detect risks in embedded Linux images before they ship
-  tagline: Trowl finds hardening gaps, known CVEs, and analyses the SBOM against what the image actually ships.
+  tagline: Trowl finds hardening gaps, known CVEs, leaked secrets and weak crypto, and analyses the SBOM against what the image actually ships.
   actions:
     - text: Run with Docker
       link: getting-started/docker/

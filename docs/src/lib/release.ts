@@ -5,7 +5,7 @@
 // docs build still shows up. FALLBACK is used when the build has no network.
 
 export const REPO = 'corefense-security/trowl';
-export const FALLBACK = 'v0.1.0-preview.4';
+export const FALLBACK = 'v0.1.0-preview.7';
 
 // vMAJOR.MINOR.PATCH with an optional -preview.N, as compared numbers. Other tags are skipped.
 export function parse(tag: string): number[] | null {
