@@ -1,0 +1,143 @@
+# Grades for the crypto inventory. Rules are tried top to bottom and the first match wins.
+#
+#   alg       key algorithm names (RSA, DSA, DH, EC, Ed25519, ML-DSA-65, ...). Shell patterns work.
+#   curve     EC curve names, for alg EC
+#   min_bits  smallest key size the rule covers
+#   max_bits  largest key size the rule covers
+#   digest    for signature rules, the hash the signature was made with
+#   grade     broken | flagged | ok
+#   ref       the guidance behind the grade, and url where it is published
+#
+# A key whose algorithm or size couldn't be read (an encrypted PKCS#8 key, say) is graded
+# "unknown" before any rule is tried.
+
+keys:
+  - id: rsa-under-2048
+    alg: [RSA]
+    max_bits: 2047
+    grade: broken
+    why: Under 112-bit security. Allowed only to verify existing signatures.
+    ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
+  - id: dsa
+    alg: [DSA]
+    grade: broken
+    why: Not approved for signing. Allowed only to verify existing signatures.
+    ref: FIPS 186-5
+    url: https://csrc.nist.gov/pubs/fips/186-5/final
+  - id: ec-under-224
+    alg: [EC]
+    max_bits: 223
+    grade: broken
+    why: Under 112-bit security. Allowed only to verify existing signatures.
+    ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
+  - id: dh-under-2048
+    alg: [DH]
+    max_bits: 2047
+    grade: broken
+    why: Under 112-bit security. Disallowed for key agreement.
+    ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final
+  - id: elgamal-under-2048
+    alg: [Elgamal]
+    max_bits: 2047
+    grade: broken
+    why: Under 112-bit security, the NIST minimum. Elgamal isn't a NIST-approved algorithm.
+    ref: NIST SP 800-57 Part 1
+    url: https://csrc.nist.gov/pubs/sp/800/57/pt1/r5/final
+
+  - id: nsa-2026-12
+    alg: [RSA, DH]
+    max_bits: 3071
+    grade: flagged
+    why: Under the 3072-bit minimum of CNSA 1.0. Not in CNSA 2.0.
+    note: legacy only
+    ref: NSA advisory 2026-12-02
+  - id: nsa-2026-12
+    alg: [EC]
+    curve: [P-256, secp256k1, brainpoolP256r1, brainpoolP256t1]
+    grade: flagged
+    why: CNSA 1.0 allows only P-384. Not in CNSA 2.0.
+    ref: NSA advisory 2026-12-02
+  - id: nsa-2026-12
+    alg: [Ed25519]
+    grade: flagged
+    why: Not in CNSA 1.0 or 2.0.
+    ref: NSA advisory 2026-12-02
+
+  - id: cnsa-rsa
+    alg: [RSA]
+    min_bits: 3072
+    grade: ok
+    ref: CNSA 1.0
+  - id: cnsa-dh
+    alg: [DH]
+    min_bits: 3072
+    grade: ok
+    ref: CNSA 1.0
+  - id: cnsa-ec
+    alg: [EC]
+    curve: [P-384, P-521]
+    grade: ok
+    ref: CNSA 1.0
+  # Composite ML-DSA (ML-DSA-65+ECDSA-P-384 and the like) is named from its ML-DSA half,
+  # it lands here too: it holds while either half does.
+  - id: pq-signature
+    alg: ["ML-DSA-*", "HashML-DSA-*"]
+    grade: ok
+    ref: FIPS 204
+    url: https://csrc.nist.gov/pubs/fips/204/final
+  - id: pq-signature
+    alg: ["SLH-DSA-*", "HashSLH-DSA-*"]
+    grade: ok
+    ref: FIPS 205
+    url: https://csrc.nist.gov/pubs/fips/205/final
+  - id: pq-kem
+    alg: ["ML-KEM-*"]
+    grade: ok
+    ref: FIPS 203
+    url: https://csrc.nist.gov/pubs/fips/203/final
+  - id: stateful-hash
+    alg: [LMS, XMSS, "XMSS^MT"]
+    grade: ok
+    ref: NIST SP 800-208
+    url: https://csrc.nist.gov/pubs/sp/800/208/final
+  - id: pre-standard
+    alg: ["Falcon-*", "MAYO-*", CROSS, UOV, SNOVA, FAEST, SDitH, SQIsign, MQOM, QR-UOV, "P-384+ML-KEM-1024"]
+    grade: flagged
+    why: Not in a final NIST standard. Its encoding may still change.
+    ref: oqs-provider
+    url: https://github.com/open-quantum-safe/oqs-provider/blob/main/ALGORITHMS.md
+
+  # Anything left (P-224, Ed448, X25519, brainpool 384 and 512, ...) works today but isn't on
+  # the CNSA list either.
+  - id: nsa-2026-12
+    alg: ["*"]
+    grade: flagged
+    why: Not in CNSA 1.0 or 2.0.
+    ref: NSA advisory 2026-12-02
+
+# A certificate past its notAfter date is expired. One within warn_days of it is expiring.
+expiry:
+  warn_days: 90
+
+signatures:
+  - id: md2-signature
+    digest: [md2]
+    grade: broken
+    why: MD2 is retired as insecure.
+    ref: RFC 6149
+    url: https://www.rfc-editor.org/rfc/rfc6149
+  - id: md5-signature
+    digest: [md5]
+    grade: broken
+    why: Not collision resistant. Not acceptable for signatures.
+    ref: RFC 6151
+    url: https://www.rfc-editor.org/rfc/rfc6151
+  - id: sha1-signature
+    digest: [sha1]
+    grade: broken
+    why: Disallowed for new signatures. Allowed only to verify existing ones.
+    ref: NIST SP 800-131A
+    url: https://csrc.nist.gov/pubs/sp/800/131/a/r2/final

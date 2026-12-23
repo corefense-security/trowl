@@ -1,11 +1,13 @@
 import {
-  Binary as BinaryIcon, ChevronRight, Cpu, HardDrive, LayoutDashboard, Moon, Network,
+  Binary as BinaryIcon, ChevronRight, Cpu, HardDrive, KeyRound, LayoutDashboard, Moon, Network,
   ShieldAlert, Sun, Upload,
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { secretsOf } from "./secrets";
 import type { Report } from "./types";
 import { Logo, sbomOnly } from "./ui";
 import Binaries from "./views/Binaries";
+import Crypto from "./views/Crypto";
 import Filesystems from "./views/Filesystems";
 import Kernel from "./views/Kernel";
 import Modules from "./views/Modules";
@@ -13,12 +15,12 @@ import Cves from "./views/Cves";
 import Overview from "./views/Overview";
 import SbomGraph from "./views/SbomGraph";
 
-export type Route = "overview" | "filesystems" | "kernel" | "modules" | "binaries" | "sbom" | "cves";
+export type Route = "overview" | "filesystems" | "crypto" | "kernel" | "modules" | "binaries" | "sbom" | "cves";
 type Theme = "light" | "dark";
 
 function readRoute(): Route {
   const r = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-  return (["overview", "filesystems", "kernel", "modules", "binaries", "sbom", "cves"] as Route[]).includes(r as Route)
+  return (["overview", "filesystems", "crypto", "kernel", "modules", "binaries", "sbom", "cves"] as Route[]).includes(r as Route)
     ? (r as Route) : "overview";
 }
 
@@ -67,13 +69,16 @@ export default function App({ initial, error }: { initial: Report | null; error?
   // An SBOM-only scan has no image, so the pages that read one are off with this note.
   const noImage = sbomOnly(report);
   const needsImage = { off: "Needs image", why: "SBOM-only scan: pass an image to run this check" };
-  const hasSecrets = report.findings.some((f) => f.check.startsWith("secrets."));
+  // The secrets, each counted once however many copies it has. Weak keys that aren't secrets show on the page.
+  const cryptoBadge = secretsOf(report).length;
   const binaries = report.binaries.filter((b) => b.kind === "executable" || b.kind === "library").length;
   // `off` is the sidebar note for a page with nothing to show. `why` is its tooltip.
   const nav: { id: Route; label: string; icon: ReactNode; badge?: number; group?: string; off?: string; why?: string }[] = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard size={17} /> },
     { id: "filesystems", label: "Filesystems", icon: <HardDrive size={17} />, badge: report.fstab.length || undefined,
-      ...(noImage ? needsImage : { off: report.fstab.length || hasSecrets ? undefined : "Not found", why: "No /etc/fstab and no secrets found in the image" }) },
+      ...(noImage ? needsImage : { off: report.fstab.length ? undefined : "Not found", why: "No /etc/fstab in the image" }) },
+    { id: "crypto", label: "Secrets", icon: <KeyRound size={17} />, badge: noImage ? undefined : cryptoBadge || undefined,
+      ...(noImage ? needsImage : {}) },
     { id: "kernel", label: "Config", group: "Kernel", icon: null, badge: report.kernel?.entries.filter((e) => e.status === "fail" || e.status === "missing").length || undefined,
       off: report.kernel?.source ? undefined : noImage ? "Not provided" : "Not found",
       why: noImage ? "SBOM-only scan: pass the kernel's config with --kernel-config to check its hardening"
@@ -140,7 +145,8 @@ export default function App({ initial, error }: { initial: Report | null; error?
         </header>
         <div className={`content ${current.id === "sbom" ? "flush" : ""}`}>
           {current.id === "overview" && <Overview r={report} go={go} />}
-          {current.id === "filesystems" && <Filesystems r={report} />}
+          {current.id === "filesystems" && <Filesystems r={report} go={go} />}
+          {current.id === "crypto" && <Crypto key={hash} r={report} />}
           {current.id === "kernel" && <Kernel r={report} />}
           {current.id === "modules" && <Modules r={report} />}
           {current.id === "binaries" && <Binaries key={hash} binaries={report.binaries} params={new URLSearchParams(hash.split("?")[1] ?? "")} />}

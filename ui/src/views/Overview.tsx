@@ -1,6 +1,7 @@
 import { ArrowUpRight, Box, ChevronRight, HardDrive, KeyRound, LockKeyhole, UserCog, ShieldAlert, Sparkles, TriangleAlert } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 import type { Route } from "../App";
+import { secretsOf } from "../secrets";
 import type { CveRow, Report } from "../types";
 import { CoverageBars, Donut, NEEDS_IMAGE, sbomOnly, type CoverageRow } from "../ui";
 
@@ -60,7 +61,7 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
   const noImage = sbomOnly(r);
   const judged = useMemo(() => r.binaries.filter((b) => b.kind === "executable" || b.kind === "library"), [r]);
   const execs = judged.filter((b) => b.kind === "executable");
-  const secrets = r.findings.filter((f) => f.check.startsWith("secrets."));
+  const secrets = secretsOf(r);
   const mounts = r.findings.filter((f) => f.check === "fstab.mount-options");
   const options = useMemo(() => new Set(r.kernel?.entries.map((e) => e.option)), [r]);
 
@@ -153,7 +154,7 @@ export default function Overview({ r, go }: { r: Report; go: (r: Route, p?: Reco
             onClick={() => go("cves", { status: "affected" })}
             foot={cves.sources.kev ? `${cves.summary.kev} in CISA KEV` : "CISA KEV not checked"} />
         )}
-        <Stat icon={<KeyRound size={15} />} label="Secrets" value={noImage ? null : secrets.length} onClick={() => go("filesystems")}
+        <Stat icon={<KeyRound size={15} />} label="Secrets" value={noImage ? null : secrets.length} onClick={() => go("crypto")}
           foot={noImage ? "needs an image" : secrets.length ? "keys or tokens in the image" : "no keys or tokens found"} />
         <Stat icon={<HardDrive size={15} />} label="Insecure mounts" value={noImage ? null : mounts.length} onClick={() => go("filesystems")}
           foot={noImage ? "needs an image" : r.fstab.length ? (mounts.length ? "missing a secure mount flag" : "all carry the secure flags") : "no /etc/fstab in the image"} />

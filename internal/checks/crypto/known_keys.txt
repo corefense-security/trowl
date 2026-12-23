@@ -1,0 +1,30 @@
+# Private keys that ship inside common libraries and tools for their own tests and benchmarks.
+# They are published in the projects' source code, finding one in an image exposes nothing.
+# Each line is an inventory id (the SPKI SHA-256, or sha256: of the key when it has no SPKI),
+# then where the key comes from. Found in Ubuntu 22.04 and Yocto Wrynose builds of OpenSSL
+# 3.0 and 3.5, GnuTLS 3.7 and 3.8, and BIND 9.11.
+
+53c8d02b85881fe12eb9f89ae9df494745d06f2ca916913e151fd206d0441283  BIND libdns Ed25519 test key  # Ed25519 256
+2644b62ddc46a6f3e588597cdf779f4e0d21eb5b71dda6862b63117ec1af9739  GnuTLS gnutls-cli benchmark key  # EC P-256
+ec35b9d2a919ac42aa4ab076f4790bbd1a22b9002d1da68b01928b13db3f559e  GnuTLS gnutls-cli benchmark key  # Ed25519 256
+sha256:6f0c3130a081db0cd783ea43ab6992680f37b16d789b39df5bf0e7437b04c6ff  GnuTLS gnutls-cli benchmark key  # GOST R 34.10-2012 256
+980ba340b591afc2404e61f2ab4d16ea2a6437cb2b314ac48fa77fba9c3c5247  GnuTLS gnutls-cli benchmark key  # RSA 3072
+dd0701715ac41b7b96a2c8fe7a762b0ee05215f4f21c44d9458f1d2e2d57427d  GnuTLS self-test key  # DSA 2048
+c305f632b9f12913e548002d5e48435fccfb7a54f4e6f2255c055d9b99794b69  GnuTLS self-test key  # EC P-192
+965237ca6ba836733f2b6436d66516dc01ef2d58825d3b4aa6b9061a76c7a9ce  GnuTLS self-test key  # EC P-224
+5bd7bad40971be901e68d9b97405c3a3e996adbede885869b270185ad499108e  GnuTLS self-test key  # EC P-256
+6e1900f654edb2e599930c8a287c7263ea170f010826630893227e7cec221586  GnuTLS self-test key  # EC P-384
+215fde895c12883e29036f5bd38c22467657f3cabbc77d7e9e328ab5f4ae39f2  GnuTLS self-test key  # EC P-521
+cc6c0dbf3e76a3d6dafb708e38556ecc6fbcd172dba90aa6a786677214febd4a  GnuTLS self-test key  # Ed25519 256
+sha256:803fc9d7eb40ea13dc82723b2d99780ac1e0335ba0b65d660e66994c613ed422  GnuTLS self-test key  # Ed448 448
+sha256:0294b4406902e33bb02f89eaf4c691328790d7a9cd01b873d68edac994f310a1  GnuTLS self-test key  # GOST R 34.10-2001 256
+sha256:d245e52c341a76645e1b0e56c58dc964cd4f3ecaea64a9c6d6db9897d4948a8a  GnuTLS self-test key  # GOST R 34.10-2012 256
+sha256:87e288dc7dbc29a24241b596ec8c84f949d9f09f34fc0cf69242481fb2274770  GnuTLS self-test key  # GOST R 34.10-2012 512
+5a9214aa789ffe021992636dd17ca313f340948e604d4122735160f3d46688a0  GnuTLS self-test key  # RSA 2048
+0ea7caf9dd07fd79fe22ceb5efbbd7d4445d231e92ee1bf3b2a022eaffb00495  OpenSSL speed benchmark key  # RSA 1024
+cebf59a465ccd9c42a7f7f6a789cc741d43cacbc502587ed1c5f0f4e445f1c39  OpenSSL speed benchmark key  # RSA 15360
+a6fdc2c6d07aa877e3ac360c2ce5efb69ab7dce2fd8df3c1bce0564b17114bc2  OpenSSL speed benchmark key  # RSA 2048
+01e67e56244b43b668e2b9a697daaafcfb501fa78de2fcc4aa32bdae6dd94af6  OpenSSL speed benchmark key  # RSA 3072
+adadc3246bb4830551c6da143d7462727967bda53059ae6f152323b0aba69595  OpenSSL speed benchmark key  # RSA 4096
+7055066ee3969c25d66c1b891c252e83db653ae6834cd60e49250a4af73a97fe  OpenSSL speed benchmark key  # RSA 512
+d2d8c7d1de1e118e810c15eb7f8d9560a433e15cd55eac52aade81d6669cf133  OpenSSL speed benchmark key  # RSA 7680

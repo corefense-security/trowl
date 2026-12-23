@@ -205,6 +205,92 @@ export interface CveSection {
   unmapped?: { name: string; version: string }[];
 }
 
+/** A crypto inventory grade. Flagged keys aren't weak today but aren't on the CNSA list either. */
+export type CryptoGrade = "broken" | "flagged" | "unknown" | "ok";
+export type CryptoKind = "private-key" | "module-signer" | "certificate" | "certificate-request" | "pgp-public-key"
+  | "public-key" | "ssh-public-key" | "dh-parameters";
+
+/** One key in the crypto inventory, merged across every file it turns up in. */
+export interface CryptoKey {
+  /** The SPKI's SHA-256, "sha256:<hash of the block>" without one, or "signer:..." for a module signer. */
+  id: string;
+  /** The strongest form it turns up as (a private key wins over its certificate). */
+  kind: CryptoKind;
+  kinds: CryptoKind[];
+  alg: string;
+  bits: number | null;
+  curve: string | null;
+  /** Short name such as "RSA-2048" or "EC P-256". */
+  label: string;
+  grade: CryptoGrade;
+  rule: string | null;
+  /** The guidance behind the grade, such as "NIST SP 800-131A", and where it is published. Absent in older reports. */
+  ref?: string | null;
+  ref_url?: string | null;
+  why: string | null;
+  note: string | null;
+  /** RSA, DSA, DH, Elgamal, GOST and elliptic curve keys fall to a large quantum computer. An attribute, not a finding. */
+  quantum_vulnerable: boolean;
+  spki_sha256: string | null;
+  paths: string[];
+  /** Every path with what holds the key there: "Binary", "Library", "Service account", "JWK", "PEM certificate"... Absent in older reports. */
+  found_in?: { path: string; forms: string[]; /** What the key is there, strongest first. Absent in older reports. */ kinds?: CryptoKind[] }[];
+  private_key: boolean;
+  /** Every copy of the key compiled into a binary: where, how long, in what form, and the SHA-256 of its bytes there. */
+  embedded?: {
+    path: string; offset: number; length: number; format: "PEM" | "DER" | "PKCS#12" | "JWK"; sha256: string;
+    /** What the copy is: the private key, a certificate or only the public key. Absent in older reports. */
+    kind?: CryptoKind;
+    /** The ELF section holding it and the offset within that section. Null when the file has no section headers. */
+    section?: string | null; section_offset?: number | null;
+  }[];
+  /** Set when the key is one a library ships for its own tests, naming whose. */
+  known_test_key?: string | null;
+  /** Built to resist a quantum computer: the NIST post-quantum standards, their composite and pre-hash forms, LMS/XMSS and pre-standard schemes. Absent in older reports. */
+  quantum_safe?: boolean;
+  /** For OpenPGP keys. The fingerprint is SHA-1 for v4 keys, SHA-256 for v5 and v6. */
+  pgp?: { fingerprint: string; version: number; uid: string | null; subkey: boolean; created: string } | null;
+  /** An SSH key held on a FIDO security key. */
+  security_key?: boolean;
+  /** Every path is under a test, tests or testdata directory. */
+  test_material: boolean;
+  /** Also in a CA bundle, counted under its trust store finding. */
+  trust_store: boolean;
+  certificate: {
+    subject: string; issuer: string; sig_alg: string; sig_hash: string | null;
+    self_signed: boolean; is_ca: boolean; not_after: string | null; sha256: string;
+    /** The file it was read from. Absent in older reports. */
+    path?: string;
+    /** Days left on the scan date, negative once expired. Absent in older reports. */
+    days_left?: number | null;
+    /** Not expired, but within the policy's warning window. */
+    expiring?: boolean;
+  } | null;
+  /** Module signers only. */
+  signer?: string;
+  digest?: string;
+  modules?: number;
+  /** The ECDSA curve was estimated from the signature size. */
+  approximate?: boolean;
+}
+
+export interface CryptoInventory {
+  summary: {
+    keys: number; broken: number; flagged: number; unknown: number; ok: number;
+    trust_store: number;
+    /** Keys libraries ship for their own tests; counted apart, like trust store certificates. Absent in older reports. */
+    known_test_keys?: number;
+    /** Certificates outside trust stores that have expired, or will within the policy's window. */
+    expired_certs?: number; expiring_certs?: number; expiry_warn_days?: number;
+  };
+  trust_stores: {
+    paths: string[]; sha256: string; certs: number; test_material: boolean;
+    /** Certificates past their notAfter on the scan date. Absent in older reports. */
+    expired?: number;
+  }[];
+  keys: CryptoKey[];
+}
+
 export interface KernelEntry {
   subsystem: string;
   bucket: "harden" | "attack_surface";
@@ -255,11 +341,14 @@ export interface Report {
       config: Record<string, string | null>;
       items: {
         path: string; name: string; size: number; compressed?: boolean; signed: boolean | null;
-        signature: { type: string; length: number } | null; vermagic: string; vermagic_match?: boolean;
+        signature: { type: string; length: number } | null;
+        vermagic: string; vermagic_match?: boolean;
         package: string;
       }[];
     };
   } | null;
   cves?: CveSection | null;
+  /** Every key and certificate in the image, graded. null without an image; missing in older reports. */
+  crypto_inventory?: CryptoInventory | null;
   overview?: { points: { topic: string; text: string }[]; model: string; label: string } | null;
 }

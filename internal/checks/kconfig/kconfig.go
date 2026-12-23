@@ -515,8 +515,10 @@ func Check(rootfs, kernelConfig, policyPath string) (*pyjson.Obj, []model.Findin
 	text, source := FindConfig(rootfs, kernelConfig)
 	if source == nil {
 		version := ModulesVersion(rootfs)
+		// No config to check, but the modules' own signatures can still be read and graded.
+		modules := ScanModules(rootfs, Config{}, version)
 		return pyjson.O("source", nil, "version", version, "arch", "", "entries", []any{},
-			"modules", ScanModules(rootfs, Config{}, version)), nil, nil
+			"modules", modules), SignerFindings(modules, Config{}), nil
 	}
 	values, arch, version := Parse(text)
 	if version == "" {
@@ -613,6 +615,7 @@ func Check(rootfs, kernelConfig, policyPath string) (*pyjson.Obj, []model.Findin
 			}
 		}
 	}
+	findings = append(findings, SignerFindings(modules, values)...)
 	var pol2 any
 	if policyPath != "" {
 		pol2 = py.CleanPath(policyPath)
