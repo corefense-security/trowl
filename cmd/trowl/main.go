@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/corefense-security/trowl/internal/cbom"
 	"github.com/corefense-security/trowl/internal/llm"
 	"github.com/corefense-security/trowl/internal/model"
 	"github.com/corefense-security/trowl/internal/py"
@@ -401,6 +402,17 @@ func cmdScan(a args) int {
 
 	jsonPath, htmlPath := joinPath(out, "report.json"), joinPath(out, "index.html")
 	st := status.Start("writing report")
+	bom, err := cbom.Build(res.Report, model.Version, opt.Started)
+	if err != nil {
+		st.Fail("")
+		status.Warn("%v", err)
+		return 1
+	}
+	if bom != nil {
+		res.Report.Set("cbom", "cbom.json")
+	} else {
+		res.Report.Set("cbom", nil)
+	}
 	if err := report.WriteJSON(res.Report, filepath.Join(out, "report.json")); err != nil {
 		st.Fail("")
 		status.Warn("%v", err)
@@ -419,6 +431,14 @@ func cmdScan(a args) int {
 			return 1
 		}
 		jsonPath += ", " + joinPath(out, "openvex.json")
+	}
+	if bom != nil {
+		if err := bom.Write(filepath.Join(out, "cbom.json"), report.WriteFile); err != nil {
+			st.Fail("")
+			status.Warn("%v", err)
+			return 1
+		}
+		jsonPath += ", " + joinPath(out, "cbom.json")
 	}
 	if html {
 		st.Ok("")
@@ -441,6 +461,14 @@ func cmdScan(a args) int {
 			kv = append(kv, fmt.Sprintf("%s=%d", k, res.SbomCounts.G(k)))
 		}
 		fmt.Println(paint(status.Bold, "sbom:") + " " + strings.Join(kv, ", "))
+	}
+	if bom != nil {
+		algs, keys, certs := bom.Counts()
+		fmt.Printf("%s %d algorithms, %d keys, %d certificates\n", paint(status.Bold, "cbom:"), algs, keys, certs)
+	} else if res.Mode == scan.ModeSBOM {
+		fmt.Println(paint(status.Bold, "cbom:") + " not written, an SBOM-only scan has no files to inventory")
+	} else {
+		fmt.Println(paint(status.Bold, "cbom:") + " not written, no crypto objects found")
 	}
 	if html {
 		fmt.Printf("%s %s and %s (static dashboard)\n", paint(status.Bold, "wrote"), jsonPath, htmlPath)
