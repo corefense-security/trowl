@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/dsa" //nolint:staticcheck // DSA keys still ship in images
 	"crypto/elliptic"
+	"crypto/mlkem"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -200,6 +202,30 @@ func TestGOST(t *testing.T) {
 	}
 }
 
+// mlkemBoth makes a seed and an expanded ML-KEM key that hold the same encapsulation key.
+func mlkemBoth(t *testing.T, k int) (seed, expanded []byte) {
+	seed = rnd(64)
+	var ek []byte
+	switch k {
+	case 3:
+		dk, err := mlkem.NewDecapsulationKey768(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ek = dk.EncapsulationKey().Bytes()
+	case 4:
+		dk, err := mlkem.NewDecapsulationKey1024(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ek = dk.EncapsulationKey().Bytes()
+	default:
+		return seed, mlkemExpanded(k)
+	}
+	h := sha3.Sum256(ek)
+	return seed, append(append(append(rnd(384*k), ek...), h[:]...), rnd(32)...)
+}
+
 // pqSeed wraps a seed as the [0] choice of an ML-DSA or ML-KEM private key.
 func pqSeed(t *testing.T, seed []byte) []byte {
 	return mustMarshal(t, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: seed})
@@ -228,7 +254,11 @@ func TestMLDSAAndMLKEM(t *testing.T) {
 		exp := mlkemExpanded(2 + i)
 		accepted(t, alg+" seed", p8Of(t, oid, nil, pqSeed(t, rnd(64))), KindPrivate, alg)
 		accepted(t, alg+" expanded", p8Of(t, oid, nil, octets(t, exp)), KindPrivate, alg)
-		accepted(t, alg+" both", p8Of(t, oid, nil, mustMarshal(t, struct{ Seed, Expanded []byte }{rnd(64), exp})), KindPrivate, alg)
+		seed, both := mlkemBoth(t, 2+i)
+		accepted(t, alg+" both", p8Of(t, oid, nil, mustMarshal(t, struct{ Seed, Expanded []byte }{seed, both})), KindPrivate, alg)
+		if alg != "ML-KEM-512" { // the standard library can't expand a 512 seed
+			rejected(t, alg+" both, seed and expanded key differ", p8Of(t, oid, nil, mustMarshal(t, struct{ Seed, Expanded []byte }{rnd(64), exp})))
+		}
 		accepted(t, alg+" SPKI", spkiOf(t, oid, nil, rnd(s.pub)), KindPublic, alg)
 		bad := append([]byte{}, exp...)
 		bad[len(bad)-40] ^= 1

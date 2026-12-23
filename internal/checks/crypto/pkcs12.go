@@ -24,10 +24,11 @@ import (
 	"golang.org/x/crypto/pkcs12"
 )
 
-// Real keystores use 2,048 to a few hundred thousand iterations. The caps keep a crafted one
-// from making the scan derive keys for minutes.
+// OpenSSL writes 2,048 iterations, Java 10,000, and Java 11 up to 100,000. The caps keep a crafted keystore from making
+// the scan derive keys for seconds. A keystore past maxIterations is treated as locked. maxBags
+// counts every bag read and every decryption tried, failed ones included.
 const (
-	maxIterations = 1_000_000
+	maxIterations = 100_000
 	maxBags       = 16
 )
 
@@ -161,7 +162,7 @@ func emptyPasswordMAC(md macDataASN, authSafe []byte) bool {
 		return false
 	}
 	for _, pw := range [][]byte{{0, 0}, {}} {
-		key := pkcs12KDF(newHash, pw, md.Salt, 3, md.Iterations, newHash().Size())
+		key := pkcs12KDF(newHash, pw, md.Salt, md.Iterations, newHash().Size())
 		m := hmac.New(newHash, key)
 		m.Write(authSafe)
 		if hmac.Equal(m.Sum(nil), md.Mac.Digest) {
@@ -185,8 +186,8 @@ func hashFor(oid asn1.ObjectIdentifier) func() hash.Hash {
 	return nil
 }
 
-// pkcs12KDF is the key derivation of RFC 7292 appendix B.2.
-func pkcs12KDF(newHash func() hash.Hash, pw, salt []byte, id byte, iter, size int) []byte {
+// pkcs12KDF is the key derivation of RFC 7292 appendix B.2, for MAC keys (ID 3).
+func pkcs12KDF(newHash func() hash.Hash, pw, salt []byte, iter, size int) []byte {
 	h := newHash()
 	v := h.BlockSize()
 	fill := func(b []byte) []byte {
@@ -201,7 +202,7 @@ func pkcs12KDF(newHash func() hash.Hash, pw, salt []byte, id byte, iter, size in
 	}
 	d := make([]byte, v)
 	for i := range d {
-		d[i] = id
+		d[i] = 3
 	}
 	i := append(fill(salt), fill(pw)...)
 	var out []byte
@@ -242,6 +243,8 @@ func pfxContents(authSafe []byte) []keyInfo {
 		return nil
 	}
 	var out []keyInfo
+	budget := maxBags
+	spend := func() bool { budget--; return budget >= 0 }
 	for _, ci := range infos {
 		var bags []byte
 		switch {
@@ -261,6 +264,9 @@ func pfxContents(authSafe []byte) []keyInfo {
 			if _, err := asn1.Unmarshal(ci.Content.Bytes, &ed); err != nil {
 				continue
 			}
+			if !spend() {
+				return out
+			}
 			plain, err := pbes2Decrypt(ed.Info.Algorithm, ed.Info.Content)
 			if err != nil {
 				continue
@@ -274,7 +280,7 @@ func pfxContents(authSafe []byte) []keyInfo {
 			continue
 		}
 		for _, bag := range list {
-			if len(out) >= maxBags {
+			if !spend() {
 				return out
 			}
 			switch {
@@ -350,35 +356,38 @@ func pbes2Decrypt(alg pkix.AlgorithmIdentifier, data []byte) ([]byte, error) {
 	if _, err := asn1.Unmarshal(params.Enc.Parameters.FullBytes, &iv); err != nil || len(iv) != aes.BlockSize {
 		return nil, errPBES2
 	}
+	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return nil, errPBES2
+	}
 	key, err := pbkdf2.Key(prf, "", kdf.Salt, kdf.Iter, keyLen)
 	if err != nil {
 		return nil, err
 	}
 	block, err := aes.NewCipher(key)
-	if err != nil || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+	if err != nil {
 		return nil, errPBES2
 	}
 	out := make([]byte, len(data))
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(out, data)
 	pad := int(out[len(out)-1])
-	if pad < 1 || pad > aes.BlockSize || pad > len(out) {
+	if pad < 1 || pad > aes.BlockSize {
 		return nil, errPBES2
 	}
 	return out[:len(out)-pad], nil
 }
 
-// DescribePFX grades the first private key in a PKCS #12 file for the secrets finding. ok is
+// DescribePFX grades each private key in a PKCS #12 file for the secrets findings. ok is
 // false when data isn't a keystore; protected when its password isn't empty, and then nothing
 // inside can be read.
-func DescribePFX(data []byte) (info Info, hasKey, protected, ok bool) {
+func DescribePFX(data []byte) (keys []Info, protected, ok bool) {
 	ks, ok := parsePFX(data)
 	if !ok {
-		return Info{}, false, false, false
+		return nil, false, false
 	}
 	for _, k := range ks.keys {
 		if k.kind == KindPrivate {
-			return infoOf(k), true, ks.protected, true
+			keys = append(keys, infoOf(k))
 		}
 	}
-	return Info{}, false, ks.protected, true
+	return keys, ks.protected, true
 }

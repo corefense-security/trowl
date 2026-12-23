@@ -160,16 +160,16 @@ func TestKeyHashSameInEveryObject(t *testing.T) {
 	}
 	elf := "\x7fELF\x02\x01\x01" + strings.Repeat("\x00", 600) + string(pemKey) + "\x00"
 	var got []model.Finding
-	for path, contents := range map[string]string{"/etc/keys/ec.key": string(pemKey),
-		"/etc/app/service-account.json": string(account), "/usr/bin/fwupdate": elf} {
-		rows := scanText(t, path, contents)
+	for _, in := range []struct{ path, contents string }{{"/etc/keys/ec.key", string(pemKey)},
+		{"/etc/app/service-account.json", string(account)}, {"/usr/bin/fwupdate", elf}} {
+		rows := scanText(t, in.path, in.contents)
 		if len(rows) != 1 {
-			t.Fatalf("%s: want one finding, got %+v", path, rows)
+			t.Fatalf("%s: want one finding, got %+v", in.path, rows)
 		}
 		requireHash(t, rows[0], bytes.TrimSpace(pemKey))
 		got = append(got, rows[0])
 	}
-	for _, r := range got[1:] {
+	for _, r := range got {
 		if r.Evidence.G("key_id") != got[0].Evidence.G("key_id") || r.Evidence.G("grade") != "flagged" {
 			t.Errorf("%s: key_id %v grade %v, want %v flagged", r.Path, r.Evidence.G("key_id"), r.Evidence.G("grade"), got[0].Evidence.G("key_id"))
 		}
@@ -373,26 +373,97 @@ func TestGnuPGAgentKeys(t *testing.T) {
 	}
 }
 
+// pgpSecretPacket is an unprotected v4 RSA secret key packet, or subkey packet, with junk for
+// its secret fields.
+func pgpSecretPacket(k *rsa.PrivateKey, subkey bool) []byte {
+	mpi := func(n *big.Int) []byte { return append([]byte{byte(n.BitLen() >> 8), byte(n.BitLen())}, n.Bytes()...) }
+	body := append([]byte{4, 0x60, 0, 0, 0, 1}, mpi(k.N)...)
+	body = append(body, mpi(big.NewInt(int64(k.E)))...)
+	body = append(body, 0) // S2K usage 0: unprotected
+	tag := byte(0xc5)
+	if subkey {
+		tag = 0xc7
+	}
+	if len(body) < 192 {
+		return append([]byte{tag, byte(len(body))}, body...)
+	}
+	n := len(body) - 192
+	return append([]byte{tag, byte(n>>8) + 192, byte(n)}, body...)
+}
+
+func pgpArmor(packets []byte) string {
+	return "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + base64.StdEncoding.EncodeToString(packets) +
+		"\n=AAAA\n-----END PGP PRIVATE KEY BLOCK-----\n"
+}
+
 // An armored OpenPGP private key block, with the strength of its secret key.
 func TestPGPPrivateBlock(t *testing.T) {
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mpi := func(n *big.Int) []byte { return append([]byte{byte(n.BitLen() >> 8), byte(n.BitLen())}, n.Bytes()...) }
-	body := append([]byte{4, 0x60, 0, 0, 0, 1}, mpi(k.N)...)
-	body = append(body, mpi(big.NewInt(int64(k.E)))...)
-	body = append(body, 0) // S2K usage 0: unprotected
-	n := len(body) - 192
-	packet := append([]byte{0xc5, byte(n>>8) + 192, byte(n)}, body...)
-	armored := "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n" + base64.StdEncoding.EncodeToString(packet) +
-		"\n=AAAA\n-----END PGP PRIVATE KEY BLOCK-----\n"
+	armored := pgpArmor(pgpSecretPacket(k, false))
 	rows := scanText(t, "/root/key.asc", armored)
 	if len(rows) != 1 || rows[0].Title != "Unencrypted PGP private key" || rows[0].Evidence.G("alg") != "RSA" ||
 		rows[0].Evidence.G("bits") != 2048 {
 		t.Fatalf("rows = %+v", rows)
 	}
 	requireHash(t, rows[0], bytes.TrimSpace([]byte(armored)))
+}
+
+// A block with a secret subkey gets a finding for each key, and a weak subkey its own grade.
+func TestPGPBlockWithSubkey(t *testing.T) {
+	primary, _ := rsa.GenerateKey(rand.Reader, 3072)
+	sub, _ := rsa.GenerateKey(rand.Reader, 1024)
+	armored := pgpArmor(append(pgpSecretPacket(primary, false), pgpSecretPacket(sub, true)...))
+	rows := scanText(t, "/root/key.asc", armored)
+	if len(rows) != 2 || rows[0].Evidence.G("bits") != 3072 || rows[1].Evidence.G("bits") != 1024 ||
+		rows[1].Evidence.G("grade") != "broken" || rows[0].Evidence.G("key_id") == rows[1].Evidence.G("key_id") {
+		t.Fatalf("rows = %+v", rows)
+	}
+	for _, r := range rows {
+		requireHash(t, r, bytes.TrimSpace([]byte(armored)))
+	}
+}
+
+// A block whose key can't be read doesn't claim to be unencrypted.
+func TestUnreadablePGPBlock(t *testing.T) {
+	rows := scanText(t, "/root/key.asc", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nAAAA\n-----END PGP PRIVATE KEY BLOCK-----\n")
+	if len(rows) != 1 || rows[0].Title != "PGP private key" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, ok := rows[0].Evidence.Get("encrypted"); ok {
+		t.Errorf("evidence = %s", pyjson.Default(rows[0].Evidence))
+	}
+}
+
+// A PGP block pasted into JSON is reported once, as a key in JSON.
+func TestPGPBlockInJSON(t *testing.T) {
+	rows := scanText(t, "/etc/app/key.json", `{"private_key": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nAAAA\n-----END PGP PRIVATE KEY BLOCK-----\n"}`)
+	if len(rows) != 1 || rows[0].Check != "secrets.private-key-json" {
+		t.Fatalf("rows = %+v", rows)
+	}
+}
+
+// Every private key in a JWK set gets its finding, each with its own key id and grade.
+func TestJWKSetKeys(t *testing.T) {
+	b64 := func(n *big.Int) string { return base64.RawURLEncoding.EncodeToString(n.FillBytes(make([]byte, 32))) }
+	var keys []string
+	for range 2 {
+		k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		keys = append(keys, `{"kty":"EC","crv":"P-256","x":"`+b64(k.X)+`","y":"`+b64(k.Y)+`","d":"`+b64(k.D)+`"}`)
+	}
+	set := `{"keys":[` + strings.Join(keys, ",") + `]}`
+	rows := scanText(t, "/etc/app/jwks.json", set)
+	if len(rows) != 2 || rows[0].Evidence.G("key_id") == rows[1].Evidence.G("key_id") {
+		t.Fatalf("rows = %+v", rows)
+	}
+	for _, r := range rows {
+		if r.Title != "Private key in a JSON Web Key" || r.Evidence.G("grade") != "flagged" {
+			t.Errorf("finding = %s %s", r.Title, pyjson.Default(r.Evidence))
+		}
+		requireHash(t, r, []byte(set))
+	}
 }
 
 // A standalone DER private key is a secret; DER public keys and certificates aren't.

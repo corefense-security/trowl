@@ -48,10 +48,11 @@ func TestCraftedInputs(t *testing.T) {
 	}
 }
 
-// A zero modulus must not turn into an unbounded exponentiation.
+// A zero modulus must not turn into an unbounded exponentiation. x has to fit in a PEM block
+// (pemMaxBlock) for the key to be read at all.
 func TestZeroModulus(t *testing.T) {
 	params := mustMarshal(t, struct{ P, Q, G *big.Int }{big.NewInt(0), big.NewInt(1), big.NewInt(3)})
-	x := new(big.Int).Lsh(big.NewInt(1), 1<<24)
+	x := new(big.Int).Lsh(big.NewInt(1), 1<<18)
 	key := pemOf("PRIVATE KEY", p8Of(t, oidDSA, params, mustMarshal(t, x)))
 	dh := pemOf("PRIVATE KEY", p8Of(t, oidDHPKCS3, mustMarshal(t, struct{ P, G *big.Int }{big.NewInt(0), big.NewInt(3)}), mustMarshal(t, x)))
 	start := time.Now()

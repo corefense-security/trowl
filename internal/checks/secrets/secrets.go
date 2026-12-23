@@ -144,43 +144,72 @@ func pemMatches(data []byte) []pemMatch {
 }
 
 // wholeFileKeys reports secret keys that make up a whole binary file: an OpenPGP secret
-// keyring, a PKCS #12 keystore, or a GnuPG agent key. The hash covers the file.
+// keyring, a PKCS #12 keystore, or a GnuPG agent key. The hash covers the file. A file with
+// several keys gets a finding for each, told apart by key_id.
 func wholeFileKeys(imagePath string, data []byte) []model.Finding {
-	finding := func(title string, encrypted bool, info cryptocheck.Info, ok bool, detail string) []model.Finding {
+	finding := func(title string, encrypted bool, info cryptocheck.Info, ok bool, detail string) model.Finding {
 		ev := pyjson.O("offset", 0, "encrypted", encrypted, "embedded", false)
 		setHash(data, ev)
 		setStrength(imagePath, info, ok, ev)
-		return []model.Finding{{Check: "secrets.private-key", Path: imagePath, Title: title, Detail: detail, Evidence: ev}}
+		return model.Finding{Check: "secrets.private-key", Path: imagePath, Title: title, Detail: detail, Evidence: ev}
 	}
 	if cryptocheck.IsPGPSecretKeyring(data) {
-		info, encrypted, ok := cryptocheck.PGPSecret(data)
-		return finding(encryptedWord(encrypted)+" PGP secret keyring", encrypted, info, ok, "")
+		return pgpFindings(imagePath, 0, data, "secret keyring")
 	}
 	if len(data) > 0 && data[0] == 0x30 {
-		if info, hasKey, protected, ok := cryptocheck.DescribePFX(data); ok {
-			switch {
-			case protected:
-				return finding("Password-protected PKCS#12 keystore", true, cryptocheck.Info{}, false,
-					"Its contents can't be read without the password, which may well ship alongside it.")
-			case hasKey:
-				return finding("Unprotected PKCS#12 keystore", false, info, true,
-					"The keystore opens with an empty password, its private key is as good as in the clear.")
+		if keys, protected, ok := cryptocheck.DescribePFX(data); ok {
+			if protected {
+				return []model.Finding{finding("Password-protected PKCS#12 keystore", true, cryptocheck.Info{}, false,
+					"Its contents can't be read without the password, which may well ship alongside it.")}
+			}
+			var out []model.Finding
+			for _, info := range keys {
+				out = append(out, finding("Unprotected PKCS#12 keystore", false, info, true,
+					"The keystore opens with an empty password, its private key is as good as in the clear."))
+			}
+			if out != nil {
+				return out
 			}
 		}
 	}
 	if info, encrypted, ok := cryptocheck.DescribeDER(data); ok {
-		return finding(encryptedWord(encrypted)+" DER private key", encrypted, info, true, "")
+		return []model.Finding{finding(encryptedWord(encrypted)+" DER private key", encrypted, info, true, "")}
 	}
 	if info, ok := cryptocheck.DescribeDropbear(data); ok {
-		return finding("Unencrypted Dropbear private key", false, info, true, "")
+		return []model.Finding{finding("Unencrypted Dropbear private key", false, info, true, "")}
 	}
-	if info, ok := cryptocheck.DescribeJWK(data); ok {
-		return finding("Private key in a JSON Web Key", false, info, true, "")
+	if keys := cryptocheck.DescribeJWK(data); len(keys) > 0 {
+		var out []model.Finding
+		for _, info := range keys {
+			out = append(out, finding("Private key in a JSON Web Key", false, info, true, ""))
+		}
+		return out
 	}
 	if info, protected, ok := cryptocheck.DescribeGnuPG(data); ok {
-		return finding(encryptedWord(protected)+" GnuPG private key", protected, info, true, "")
+		return []model.Finding{finding(encryptedWord(protected)+" GnuPG private key", protected, info, true, "")}
 	}
 	return nil
+}
+
+// pgpFindings reports each secret key, primary or subkey, in an armored block or a binary
+// keyring at offset. The hash covers the block. When no key in it can be read, its one finding
+// leaves encrypted out.
+func pgpFindings(imagePath string, offset int, block []byte, what string) []model.Finding {
+	keys := cryptocheck.PGPSecrets(block)
+	if len(keys) == 0 {
+		ev := pyjson.O("offset", offset, "embedded", false)
+		setHash(block, ev)
+		return []model.Finding{{Check: "secrets.private-key", Path: imagePath, Title: "PGP " + what, Evidence: ev}}
+	}
+	out := make([]model.Finding, 0, len(keys))
+	for _, k := range keys {
+		ev := pyjson.O("offset", offset, "encrypted", k.Encrypted, "embedded", false)
+		setHash(block, ev)
+		setStrength(imagePath, k.Info, true, ev)
+		out = append(out, model.Finding{Check: "secrets.private-key", Path: imagePath,
+			Title: encryptedWord(k.Encrypted) + " PGP " + what, Evidence: ev})
+	}
+	return out
 }
 
 // embeddedKeys reports the private keys compiled into a binary. The hash covers the key's bytes
@@ -335,8 +364,8 @@ func scanFile(imagePath, real string) (findings []model.Finding, data []byte) {
 		return nil, nil
 	}
 
-	// A key pasted into JSON is reported once, by the JSON scan below, not again as the PEM
-	// text inside the string.
+	// A key pasted into JSON is reported once, by the JSON scan below, not again as the PEM or
+	// PGP text inside the string.
 	jsonKeys, inJSON := jsonPrivateKeys(imagePath, data)
 	for _, m := range pemMatches(data) {
 		if inRanges(inJSON, m.start) {
@@ -369,13 +398,9 @@ func scanFile(imagePath, real string) (findings []model.Finding, data []byte) {
 			Title: encryptedWord(encrypted) + " PuTTY private key", Evidence: ev})
 	}
 	for _, loc := range pgpPrivateBlocks(data) {
-		block := data[loc[0]:loc[1]]
-		info, encrypted, ok := cryptocheck.PGPSecret(block)
-		ev := pyjson.O("offset", loc[0], "encrypted", encrypted, "embedded", false)
-		setHash(block, ev)
-		setStrength(imagePath, info, ok, ev)
-		findings = append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
-			Title: encryptedWord(encrypted) + " PGP private key", Evidence: ev})
+		if !inRanges(inJSON, loc[0]) {
+			findings = append(findings, pgpFindings(imagePath, loc[0], data[loc[0]:loc[1]], "private key")...)
+		}
 	}
 	findings = append(findings, wholeFileKeys(imagePath, data)...)
 	for _, t := range tokens {

@@ -37,7 +37,8 @@ func TestCertExpiry(t *testing.T) {
 		cert        []byte
 	}{
 		{"/etc/ssl/expired.pem", "crypto.expired-cert", pemOf("CERTIFICATE", certUntil(t, "expired", day(-1)))},
-		{"/etc/ssl/today.crt", "crypto.expiring-cert", certUntil(t, "last day", day(0))},
+		{"/etc/ssl/midnight.crt", "crypto.expired-cert", certUntil(t, "expired at midnight", day(0))},
+		{"/etc/ssl/today.crt", "crypto.expiring-cert", certUntil(t, "last day", day(0).Add(23*time.Hour))},
 		{"/etc/ssl/edge.der", "crypto.expiring-cert", certUntil(t, "edge of the window", day(warn))},
 		{"/etc/ssl/fine.pem", "", pemOf("CERTIFICATE", certUntil(t, "outside the window", day(warn+1)))},
 		{"/usr/bin/agent", "crypto.expired-cert", elfOf(3, certUntil(t, "compiled in", day(-400)))},
@@ -72,11 +73,11 @@ func TestCertExpiry(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.path, got[c.path], c.check)
 		}
 	}
-	if len(got) != 5 {
+	if len(got) != 6 {
 		t.Errorf("%d expiry findings: %v", len(got), got)
 	}
 	s := inv.G("summary").(*pyjson.Obj)
-	if s.G("expired_certs") != 2 || s.G("expiring_certs") != 3 {
+	if s.G("expired_certs") != 3 || s.G("expiring_certs") != 3 {
 		t.Errorf("summary = %s", pyjson.Default(s))
 	}
 	store := inv.G("trust_stores").([]any)[0].(*pyjson.Obj)
@@ -86,6 +87,9 @@ func TestCertExpiry(t *testing.T) {
 	row := rowFor(inv, "/etc/ssl/expired.pem")
 	if c := row.G("certificate").(*pyjson.Obj); c.G("days_left") != -1 || c.G("expiring") != false {
 		t.Errorf("expired row certificate = %s", pyjson.Default(c))
+	}
+	if c := rowFor(inv, "/etc/ssl/midnight.crt").G("certificate").(*pyjson.Obj); c.G("days_left") != -1 || c.G("expiring") != false {
+		t.Errorf("midnight row certificate = %s", pyjson.Default(c))
 	}
 	if c := rowFor(inv, "/etc/ssl/today.crt").G("certificate").(*pyjson.Obj); c.G("days_left") != 0 || c.G("expiring") != true {
 		t.Errorf("last-day row certificate = %s", pyjson.Default(c))

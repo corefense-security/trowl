@@ -123,7 +123,7 @@ expiry:
   warn_days: 90
 
 signatures:
-  - id: md5-signature
+  - id: md2-signature
     digest: [md2]
     grade: broken
     why: MD2 is retired as insecure.

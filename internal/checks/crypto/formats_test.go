@@ -275,9 +275,9 @@ func TestPGPSecret(t *testing.T) {
 	}{{0, false}, {254, true}} {
 		secret := append(append([]byte{}, pub...), tc.usage, 0xde, 0xad)
 		ring := pgpPacketOf(5, secret)
-		info, encrypted, ok := PGPSecret(ring)
-		if !ok || encrypted != tc.encrypted || info.Alg != "RSA" || info.Bits != 3072 || !IsPGPSecretKeyring(ring) {
-			t.Errorf("usage %d: %+v encrypted=%v ok=%v", tc.usage, info, encrypted, ok)
+		keys := PGPSecrets(ring)
+		if len(keys) != 1 || keys[0].Encrypted != tc.encrypted || keys[0].Alg != "RSA" || keys[0].Bits != 3072 || !IsPGPSecretKeyring(ring) {
+			t.Errorf("usage %d: %+v", tc.usage, keys)
 		}
 	}
 	if IsPGPSecretKeyring(pgpPacketOf(6, pub)) {
@@ -332,7 +332,7 @@ func pfxBuild(t *testing.T, plainKey, shroudedKey, cert []byte, pw []byte) []byt
 	authSafe := mustMarshal(t, []contentInfoASN{{ContentType: oidData,
 		Content: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: mustMarshal(t, bags)}}})
 	macSalt := []byte("macsalt!")
-	mk := pkcs12KDF(sha256.New, pw, macSalt, 3, 2048, 32)
+	mk := pkcs12KDF(sha256.New, pw, macSalt, 2048, 32)
 	m := hmac.New(sha256.New, mk)
 	m.Write(authSafe)
 	md := macDataASN{Salt: macSalt, Iterations: 2048}
@@ -379,12 +379,12 @@ func TestPKCS12(t *testing.T) {
 		t.Errorf("locked keystore = %v", pyjson.Default(lockedRow))
 	}
 
-	info, hasKey, protected, ok := DescribePFX(open)
-	if !ok || !hasKey || protected || info.Alg != "RSA" {
-		t.Errorf("DescribePFX(open) = %+v %v %v %v", info, hasKey, protected, ok)
+	keys, protected, ok := DescribePFX(open)
+	if !ok || protected || len(keys) != 2 || keys[0].Alg != "RSA" || keys[1].Curve != "P-384" {
+		t.Errorf("DescribePFX(open) = %+v %v %v", keys, protected, ok)
 	}
-	if _, hasKey, protected, ok := DescribePFX(locked); !ok || hasKey || !protected {
-		t.Errorf("DescribePFX(locked) = %v %v %v", hasKey, protected, ok)
+	if keys, protected, ok := DescribePFX(locked); !ok || len(keys) != 0 || !protected {
+		t.Errorf("DescribePFX(locked) = %+v %v %v", keys, protected, ok)
 	}
 }
 
@@ -439,8 +439,8 @@ func TestSmallerFormats(t *testing.T) {
 	if jRow == nil || jRow.G("label") != "EC P-256" || jRow.G("kind") != KindPrivate || len(jRow.G("paths").([]any)) != 2 {
 		t.Errorf("JWK = %v", pyjson.Default(jRow))
 	}
-	if info, ok := DescribeJWK([]byte(jwk)); !ok || info.Curve != "P-256" {
-		t.Errorf("DescribeJWK = %+v %v", info, ok)
+	if keys := DescribeJWK([]byte(jwk)); len(keys) != 1 || keys[0].Curve != "P-256" {
+		t.Errorf("DescribeJWK = %+v", keys)
 	}
 	if info, ok := DescribeDropbear(dropRSA); !ok || info.Bits != 2048 {
 		t.Errorf("DescribeDropbear = %+v %v", info, ok)

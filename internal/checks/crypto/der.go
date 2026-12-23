@@ -220,7 +220,10 @@ func pkcs8OK(der []byte, p oneAsymmetricKey) (keyInfo, bool) {
 		}
 		return parsePKCS8(der), true
 	case oid.Equal(oidDHX942), oid.Equal(oidDHPKCS3):
-		pr, _, ok := checkDHGroup(oid, p.Algo.Parameters.FullBytes)
+		pr, q, ok := checkDHGroup(oid, p.Algo.Parameters.FullBytes)
+		if q != nil { // an X9.42 private key lies below the group order
+			pr = q
+		}
 		var x *big.Int
 		if !ok || !unmarshalAll(inner, &x) || !inRange(x, pr) {
 			return keyInfo{}, false
@@ -247,34 +250,56 @@ func modulus(p *big.Int) bool {
 	return p != nil && p.Sign() > 0 && p.Bit(0) == 1 && p.BitLen() >= 512 && p.BitLen() <= 16384
 }
 
+// No standard DH group is longer than 8192 bits (RFC 3526, RFC 7919). Capping p keeps the
+// primality test and the exponentiations on a crafted group short.
+const maxDHBits = 8192
+
 // inRange says whether 0 < x < n.
 func inRange(x, n *big.Int) bool { return x != nil && n != nil && x.Sign() > 0 && x.Cmp(n) < 0 }
 
-// dsaGroup checks DSA domain parameters: q is a FIPS 186 size and g generates the order-q group.
-func dsaGroup(p, q, g *big.Int) bool {
-	if !modulus(p) || q == nil || q.Sign() <= 0 || g == nil {
+// dsaOrder says whether q is a DSA group order of a FIPS 186 size: 160, 224 or 256 bits.
+func dsaOrder(q *big.Int) bool {
+	if q == nil || q.Sign() <= 0 {
 		return false
 	}
-	if n := q.BitLen(); n != 160 && n != 224 && n != 256 {
+	n := q.BitLen()
+	return n == 160 || n == 224 || n == 256
+}
+
+// dsaGroup checks DSA domain parameters: q is a FIPS 186 size and g generates the order-q group.
+func dsaGroup(p, q, g *big.Int) bool {
+	if !modulus(p) || !dsaOrder(q) || g == nil {
 		return false
 	}
 	return g.Cmp(big.NewInt(1)) > 0 && g.Cmp(p) < 0 && new(big.Int).Exp(g, q, p).Cmp(big.NewInt(1)) == 0
 }
 
+// dhOrder says whether q is a plausible X9.42 group order for p. RFC 5114 groups have a 160 to
+// 256-bit q. Safe-prime groups (RFC 3526, RFC 7919) have q = (p-1)/2. Nothing else is accepted.
+// Either way the exponentiation with q stays short.
+func dhOrder(p, q *big.Int) bool {
+	if q == nil || q.Sign() <= 0 || q.Cmp(p) >= 0 {
+		return false
+	}
+	if n := q.BitLen(); n >= 160 && n <= 256 {
+		return true
+	}
+	return new(big.Int).Rsh(p, 1).Cmp(q) == 0 // p is odd: (p-1)/2 is p>>1
+}
+
 // checkDHGroup reads and checks DH domain parameters: X9.42 (p, g, q, ...) where g must generate the
-// order-q group, or PKCS #3 (p, g, l) where p must be prime.
+// order-q group, or PKCS #3 (p, g, l) where p must be prime. p is at most maxDHBits.
 func checkDHGroup(oid asn1.ObjectIdentifier, params []byte) (p, q *big.Int, ok bool) {
 	ints := derInts(params)
 	if len(ints) < 2 {
 		return nil, nil, false
 	}
 	p, g := ints[0], ints[1]
-	if !modulus(p) || g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
+	if !modulus(p) || p.BitLen() > maxDHBits || g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
 		return nil, nil, false
 	}
 	if oid.Equal(oidDHX942) {
-		if len(ints) < 3 || ints[2].Sign() <= 0 || ints[2].BitLen() < 160 || ints[2].Cmp(p) >= 0 ||
-			new(big.Int).Exp(g, ints[2], p).Cmp(big.NewInt(1)) != 0 {
+		if len(ints) < 3 || !dhOrder(p, ints[2]) || new(big.Int).Exp(g, ints[2], p).Cmp(big.NewInt(1)) != 0 {
 			return nil, nil, false
 		}
 		return p, ints[2], true
@@ -378,7 +403,8 @@ func pqKeyParts(alg string, inner []byte) (seed, expanded []byte, ok bool) {
 // pqPublic works out a post-quantum public key from its private key where that's possible: an
 // ML-KEM decapsulation key holds its encapsulation key and that key's SHA3-256, and ML-KEM-768
 // and -1024 seeds expand with the standard library; an SLH-DSA key ends with its public key.
-// ok is false when the private key contradicts itself.
+// ok is false when the private key contradicts itself: a bad hash, or a seed and an expanded key
+// that don't match.
 func pqPublic(alg string, seed, expanded []byte) (pub []byte, ok bool) {
 	if strings.HasPrefix(alg, "ML-KEM-") && len(expanded) > 0 {
 		k := map[string]int{"ML-KEM-512": 2, "ML-KEM-768": 3, "ML-KEM-1024": 4}[alg]
@@ -388,17 +414,25 @@ func pqPublic(alg string, seed, expanded []byte) (pub []byte, ok bool) {
 		}
 		pub = ek
 	}
+	var fromSeed []byte
 	switch {
 	case alg == "ML-KEM-768" && seed != nil:
 		if dk, err := mlkem.NewDecapsulationKey768(seed); err == nil {
-			pub = dk.EncapsulationKey().Bytes()
+			fromSeed = dk.EncapsulationKey().Bytes()
 		}
 	case alg == "ML-KEM-1024" && seed != nil:
 		if dk, err := mlkem.NewDecapsulationKey1024(seed); err == nil {
-			pub = dk.EncapsulationKey().Bytes()
+			fromSeed = dk.EncapsulationKey().Bytes()
 		}
 	case strings.Contains(alg, "SLH-DSA-") && len(expanded) > 0:
 		pub = expanded[len(expanded)/2:]
+	}
+	if fromSeed != nil {
+		// A key with both forms has to be one key twice.
+		if pub != nil && !bytes.Equal(pub, fromSeed) {
+			return nil, false
+		}
+		pub = fromSeed
 	}
 	return pub, true
 }
@@ -618,7 +652,7 @@ type opensslDSAKey struct {
 // opensslDSA reads OpenSSL's own DSA private key format: version, p, q, g, y, x.
 func opensslDSA(der []byte) keyInfo {
 	var k opensslDSAKey
-	if _, err := asn1.Unmarshal(der, &k); err != nil || k.P == nil {
+	if _, err := asn1.Unmarshal(der, &k); err != nil {
 		return keyInfo{kind: KindPrivate, alg: "DSA", raw: der}
 	}
 	spki := marshalPublic(&dsa.PublicKey{Parameters: dsa.Parameters{P: k.P, Q: k.Q, G: k.G}, Y: k.Y})

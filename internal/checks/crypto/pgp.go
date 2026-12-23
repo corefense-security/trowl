@@ -330,26 +330,61 @@ func pgpKey(body []byte, secret bool) (keyInfo, bool) {
 	return k, true
 }
 
+// pgpOpaque says whether a v2 to v4 key packet uses an algorithm whose public fields aren't
+// read here. In its secret packet nothing marks where the public part ends.
+func pgpOpaque(body []byte) bool {
+	var algo byte
+	switch {
+	case len(body) >= 6 && body[0] == 4:
+		algo = body[5]
+	case len(body) >= 8 && (body[0] == 2 || body[0] == 3):
+		algo = body[7]
+	default:
+		return false
+	}
+	switch algo {
+	case 1, 2, 3, 16, 17, 18, 19, 20, 22, 25, 26, 27, 28:
+		return false
+	}
+	return true
+}
+
 // pgpPackets reads every key in a run of packets. strict demands that the whole run is a
 // keyring, which is how a binary file earns being read as one.
 func pgpPackets(b []byte, strict bool) []keyInfo {
-	var out []keyInfo
+	keys, _, _ := pgpRun(b, strict)
+	return keys
+}
+
+// pgpRun is pgpPackets that also says whether the run holds a secret key packet, read or not,
+// and whether a strict run parsed.
+func pgpRun(b []byte, strict bool) (out []keyInfo, secret, ok bool) {
 	primary := -1
 	for len(b) > 0 {
 		tag, body, rest, ok := pgpPacket(b)
 		if !ok || (strict && !pgpKeyringTags[tag]) {
 			if strict {
-				return nil
+				return nil, false, false
 			}
 			break
 		}
 		b = rest
 		switch tag {
 		case pgpPublicKey, pgpSecretKey, pgpPublicSubkey, pgpSecretSubkey:
-			k, ok := pgpKey(body, tag == pgpSecretKey || tag == pgpSecretSubkey)
+			isSecret := tag == pgpSecretKey || tag == pgpSecretSubkey
+			secret = secret || isSecret
+			if isSecret && pgpOpaque(body) {
+				// Its fingerprint and protection can't be read. The public packet, if there is
+				// one, gives the key its row.
+				if tag == pgpSecretKey {
+					primary = -1
+				}
+				continue
+			}
+			k, ok := pgpKey(body, isSecret)
 			if !ok {
 				if strict {
-					return nil
+					return nil, false, false
 				}
 				continue
 			}
@@ -366,7 +401,7 @@ func pgpPackets(b []byte, strict bool) []keyInfo {
 			}
 		}
 	}
-	return out
+	return out, secret, true
 }
 
 // isPGPKeyring says whether data starts with a key packet, the cheap test before a full parse.
@@ -409,21 +444,29 @@ func pgpArmored(text []byte) []keyInfo {
 	return nil
 }
 
-// PGPSecret describes the first secret key in an armored block or binary keyring, for the
-// secrets finding: its strength and whether it's protected.
-func PGPSecret(data []byte) (Info, bool, bool) {
+// PGPSecretKey is one secret key from an armored block or keyring: its strength and whether
+// it's protected.
+type PGPSecretKey struct {
+	Info
+	Encrypted bool
+}
+
+// PGPSecrets describes each secret key in an armored block or binary keyring, primary and
+// subkeys, for the secrets findings.
+func PGPSecrets(data []byte) []PGPSecretKey {
 	var keys []keyInfo
 	if bytes.HasPrefix(data, []byte("-----BEGIN PGP ")) {
 		keys = pgpArmored(data)
 	} else if isPGPKeyring(data) {
 		keys = pgpPackets(data, true)
 	}
+	var out []PGPSecretKey
 	for _, k := range keys {
 		if k.kind == KindPrivate {
-			return infoOf(k), k.encrypted, true
+			out = append(out, PGPSecretKey{infoOf(k), k.encrypted})
 		}
 	}
-	return Info{}, false, false
+	return out
 }
 
 // IsPGPSecretKeyring says whether data is a binary OpenPGP keyring holding a secret key.
@@ -431,10 +474,6 @@ func IsPGPSecretKeyring(data []byte) bool {
 	if !isPGPKeyring(data) {
 		return false
 	}
-	for _, k := range pgpPackets(data, true) {
-		if k.kind == KindPrivate {
-			return true
-		}
-	}
-	return false
+	_, secret, ok := pgpRun(data, true)
+	return ok && secret
 }

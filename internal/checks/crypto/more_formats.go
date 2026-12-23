@@ -273,12 +273,13 @@ func DescribeDropbear(data []byte) (Info, bool) {
 	return infoOf(k), true
 }
 
-// DescribeJWK grades the first private key in a JSON Web Key file for the secrets finding.
-func DescribeJWK(data []byte) (Info, bool) {
+// DescribeJWK grades each private key in a JSON Web Key file for the secrets findings.
+func DescribeJWK(data []byte) []Info {
+	var out []Info
 	for _, k := range jwkKeys(data) {
 		if k.kind == KindPrivate {
-			return infoOf(k), true
+			out = append(out, infoOf(k))
 		}
 	}
-	return Info{}, false
+	return out
 }

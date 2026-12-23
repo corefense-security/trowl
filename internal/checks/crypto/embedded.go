@@ -235,17 +235,14 @@ func validPEM(label string, text []byte) (keyInfo, bool) {
 		_, err := ssh.ParseRawPrivateKey(append(append([]byte{}, text...), '\n'))
 		_, unsupported := err.(*ssh.PassphraseMissingError)
 		return k, err == nil || unsupported
-	case k.alg == "DSA":
-		if label == "DSA PRIVATE KEY" {
-			return k, validDSA(b.Bytes)
-		}
-		return k, k.spki != nil // PKCS#8 DSA: y was worked out from x
+	case label == "DSA PRIVATE KEY":
+		return k, validDSA(b.Bytes)
 	}
 	if v, ok := privateDER(b.Bytes); ok {
 		return v, true
 	}
 	// Keys the maths could have confirmed but didn't are corrupt.
-	if k.alg == "RSA" || k.alg == "Ed25519" || k.alg == "EC" && checkable[k.curve] {
+	if k.alg == "RSA" || k.alg == "Ed25519" || k.alg == "DSA" || k.alg == "EC" && checkable[k.curve] {
 		return keyInfo{}, false
 	}
 	return k, true
@@ -333,7 +330,7 @@ func publicMatches(sec1 []byte, priv *ecdsa.PrivateKey) bool {
 // validDSA checks a DSA key's y = g^x mod p, on a group dsaGroup accepts.
 func validDSA(der []byte) bool {
 	var k opensslDSAKey
-	if _, err := asn1.Unmarshal(der, &k); err != nil || !dsaGroup(k.P, k.Q, k.G) || !inRange(k.X, k.Q) || k.Y == nil {
+	if _, err := asn1.Unmarshal(der, &k); err != nil || !dsaGroup(k.P, k.Q, k.G) || !inRange(k.X, k.Q) {
 		return false
 	}
 	pub := dsa.PublicKey{Parameters: dsa.Parameters{P: k.P, Q: k.Q, G: k.G}, Y: k.Y}

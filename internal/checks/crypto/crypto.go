@@ -105,7 +105,8 @@ type copyAt struct {
 // bundle is a trust store file. Copies with the same contents count once.
 type bundle struct {
 	paths map[string]bool
-	keys  []string // one id per certificate, repeats count
+	keys  []string    // one id per certificate, repeats count
+	certs []*certInfo // the certificates themselves, in the same order
 }
 
 // sigCert is a certificate whose own signature uses a weak digest.
@@ -223,7 +224,9 @@ func (c *Collector) record(imagePath string, found []keyInfo, sha string, each f
 		id := c.add(imagePath, k)
 		if store != "" && k.kind == KindCert && !seen {
 			c.keys[id].stores[store] = true
-			c.bundles[store].keys = append(c.bundles[store].keys, id)
+			b := c.bundles[store]
+			b.keys = append(b.keys, id)
+			b.certs = append(b.certs, k.cert)
 		}
 		if each != nil {
 			each(i, id)
@@ -460,8 +463,8 @@ func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 	if k.cert != nil {
 		var left any
 		expiring := false
-		if days, ok := daysLeft(k.cert, now); ok {
-			left, expiring = days, days >= 0 && days <= policy.Expiry.WarnDays
+		if days, expired, ok := daysLeft(k.cert, now); ok {
+			left, expiring = days, !expired && days <= policy.Expiry.WarnDays
 		}
 		cert = pyjson.O("subject", k.cert.subject, "issuer", k.cert.issuer, "sig_alg", k.cert.sigAlg,
 			"sig_hash", orNil(k.cert.sigHash), "self_signed", k.cert.selfSigned, "is_ca", k.cert.isCA,
@@ -532,7 +535,7 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 	for _, k := range rows {
 		g := grades[k.id]
 		keyRows = append(keyRows, k.row(g, c.now))
-		if len(k.stores) > 0 {
+		if len(k.stores) > 0 && !k.kinds[KindPrivate] {
 			bump("trust_store") // counted under its trust store finding instead
 			continue
 		}
@@ -581,31 +584,57 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 	return findings, pyjson.O("summary", summary, "trust_stores", stores, "keys", keyRows)
 }
 
-// daysLeft says how many days a certificate has left on the scan date: negative once expired.
-// ok is false when its notAfter couldn't be read.
-func daysLeft(ci *certInfo, now time.Time) (days int, ok bool) {
-	if ci == nil {
-		return 0, false
+// daysLeft says how many whole days a certificate has left on the scan date, by calendar date,
+// and whether its notAfter is before the scan time. An expired certificate gets at most -1. ok is
+// false when its notAfter couldn't be read.
+func daysLeft(ci *certInfo, now time.Time) (days int, expired, ok bool) {
+	if ci == nil || ci.expires.IsZero() {
+		return 0, false, false
 	}
-	end, err := time.Parse("2006-01-02", ci.notAfter)
-	if err != nil {
-		return 0, false
+	days = int(ci.expires.Truncate(24*time.Hour).Sub(now.Truncate(24*time.Hour)).Hours() / 24)
+	if expired = ci.expires.Before(now); expired {
+		days = min(days, -1)
 	}
-	return int(end.Sub(now.Truncate(24*time.Hour)).Hours() / 24), true
+	return days, expired, true
+}
+
+// certPaths lists where a certificate sits outside trust stores. A trust store's certificates
+// are counted under its store instead. A known library test key gets no finding.
+func (c *Collector) certPaths(s *sigCert) []string {
+	if _, known := KnownTestKey(s.keyID); known {
+		return nil
+	}
+	var out []string
+	for _, p := range sortedKeys(s.paths) {
+		if !c.inStore(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// inStore says whether a path is a trust store file.
+func (c *Collector) inStore(p string) bool {
+	for _, b := range c.bundles {
+		if b.paths[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // expiryFindings reports each certificate that has expired or will within the policy's
-// warning window. Trust store members are counted under their store instead.
+// warning window.
 func (c *Collector) expiryFindings() []model.Finding {
 	var out []model.Finding
 	for _, fp := range sortedKeys(c.certs) {
 		s := c.certs[fp]
 		k := c.keys[s.keyID]
-		days, ok := daysLeft(s.cert, c.now)
-		if !ok || len(k.stores) > 0 || days > policy.Expiry.WarnDays {
+		days, expired, ok := daysLeft(s.cert, c.now)
+		paths := c.certPaths(s)
+		if !ok || len(paths) == 0 || (!expired && days > policy.Expiry.WarnDays) {
 			continue
 		}
-		paths := sortedKeys(s.paths)
 		test := true
 		for _, p := range paths {
 			test = test && IsTestPath(p)
@@ -625,7 +654,7 @@ func (c *Collector) expiryFindings() []model.Finding {
 		f := model.Finding{Check: "crypto.expiring-cert", Path: paths[0], Evidence: ev,
 			Title:  "Certificate expires on " + s.cert.notAfter + subject,
 			Detail: fmt.Sprintf("%d days left on the scan date.", days)}
-		if days < 0 {
+		if expired {
 			f.Check, f.Title = "crypto.expired-cert", "Certificate expired on "+s.cert.notAfter+subject
 			f.Detail = "Peers that check validity reject it."
 		}
@@ -644,10 +673,10 @@ func (c *Collector) sigFindings() []model.Finding {
 	for _, fp := range fps {
 		s := c.sigs[fp]
 		k := c.keys[s.keyID]
-		if len(k.stores) > 0 {
-			continue // counted with its trust store
+		paths := c.certPaths(s)
+		if len(paths) == 0 {
+			continue
 		}
-		paths := sortedKeys(s.paths)
 		test := true
 		for _, p := range paths {
 			test = test && IsTestPath(p)
@@ -709,8 +738,8 @@ func (c *Collector) trustStores(grades map[string]Grade) ([]any, []model.Finding
 			test = test && IsTestPath(p)
 		}
 		expired := 0
-		for _, id := range b.keys {
-			if days, ok := daysLeft(c.keys[id].cert, c.now); ok && days < 0 {
+		for _, ci := range b.certs {
+			if _, exp, ok := daysLeft(ci, c.now); ok && exp {
 				expired++
 			}
 		}

@@ -59,7 +59,8 @@ type certInfo struct {
 	sigAlg, sigHash string
 	selfSigned      bool
 	isCA            bool
-	notAfter        string // YYYY-MM-DD, "" if unreadable
+	notAfter        string    // YYYY-MM-DD, "" if unreadable
+	expires         time.Time // the full notAfter, zero if unreadable
 }
 
 // id is how the inventory dedupes keys: the SPKI's SHA-256 when there is one, else a hash of
@@ -276,8 +277,8 @@ func parsePKCS8(der []byte) keyInfo {
 		var x *big.Int
 		if _, err := asn1.Unmarshal(p.Algo.Parameters.FullBytes, &params); err == nil && params.P != nil {
 			k := keyInfo{kind: KindPrivate, alg: "DSA", bits: params.P.BitLen(), raw: der}
-			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(params.P) && inRange(x, params.P) && params.G != nil {
-				// PKCS#8 keeps only x, work out y = g^x mod p for the SPKI.
+			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(params.P) && dsaOrder(params.Q) && inRange(x, params.Q) && params.G != nil {
+				// PKCS#8 keeps only x, work out y = g^x mod p for the SPKI. x < q keeps it short.
 				y := new(big.Int).Exp(params.G, x, params.P)
 				k.spki = marshalPublic(&dsa.PublicKey{Parameters: dsa.Parameters{P: params.P, Q: params.Q, G: params.G}, Y: y})
 			}
@@ -291,7 +292,11 @@ func parsePKCS8(der []byte) keyInfo {
 		var x *big.Int
 		if mod != nil && g != nil {
 			k.bits = mod.BitLen()
-			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(mod) && inRange(x, mod) {
+			bound := mod
+			if ints := derInts(params); oid.Equal(oidDHX942) && len(ints) >= 3 {
+				bound = ints[2] // x lies below q
+			}
+			if _, err := asn1.Unmarshal(p.PrivateKey, &x); err == nil && modulus(mod) && mod.BitLen() <= maxDHBits && inRange(x, mod) && inRange(x, bound) {
 				// Like DSA, the private key is only x; the SPKI needs y = g^x mod p.
 				k.spki = dhSPKI(oid, params, new(big.Int).Exp(g, x, mod))
 			}
@@ -547,7 +552,8 @@ func parseCert(der []byte) (keyInfo, bool) {
 	if x, err := x509.ParseCertificate(der); err == nil {
 		ci.subject, ci.issuer = x.Subject.String(), x.Issuer.String()
 		ci.isCA = x.BasicConstraintsValid && x.IsCA
-		ci.notAfter = x.NotAfter.UTC().Format("2006-01-02")
+		ci.expires = x.NotAfter.UTC()
+		ci.notAfter = ci.expires.Format("2006-01-02")
 		// Same name but a different key id means a cross-signed cert, not a self-signed one.
 		if len(x.AuthorityKeyId) > 0 && len(x.SubjectKeyId) > 0 && !bytes.Equal(x.AuthorityKeyId, x.SubjectKeyId) {
 			ci.selfSigned = false
@@ -556,7 +562,8 @@ func parseCert(der []byte) (keyInfo, bool) {
 		ci.subject, ci.issuer = nameString(c.TBS.Subject.FullBytes), nameString(c.TBS.Issuer.FullBytes)
 		var v struct{ NotBefore, NotAfter time.Time }
 		if _, err := asn1.Unmarshal(c.TBS.Validity.FullBytes, &v); err == nil {
-			ci.notAfter = v.NotAfter.UTC().Format("2006-01-02")
+			ci.expires = v.NotAfter.UTC()
+			ci.notAfter = ci.expires.Format("2006-01-02")
 		}
 	}
 	k.cert = ci
