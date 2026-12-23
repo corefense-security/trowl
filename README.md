@@ -24,7 +24,7 @@ Given an SBOM (`--sbom`), it compares its contents against what the image ships.
 - Privileged binaries and compiler hardening (e.g., NX, CFI, PIE, stack protection)
 - Kernel hardening (configurations, unsigned modules)
 - Filesystem security
-- Secrets and private keys
+- Secrets, private keys and weak crypto (key strength, certificate expiry)
 - SBOM dependencies and image discrepancies
 - Known CVEs, fixes, available kernel backports
 - SBOM VEX disagreements (e.g. code compiled but `.ko` module not shipped)
