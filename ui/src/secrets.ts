@@ -1,9 +1,9 @@
 import type { CryptoKey, Finding, Report } from "./types";
 
 /** Findings about a key. Tokens can sit in the same file as a key, but they aren't about it. */
-export const KEY_CHECKS = new Set(["secrets.private-key", "secrets.private-key-json", "secrets.baked-host-key"]);
+export const KEY_CHECKS = new Set(["secrets.private-key", "secrets.private-key-json"]);
 
-/** The key a secret finding is about: by key id, or by path for a host key finding that carries none. */
+/** The key a secret finding is about: by key id, or by path for a key we couldn't parse. */
 export function keyOf(f: Finding, byId: Map<string, CryptoKey>, keys: CryptoKey[]) {
   if (!KEY_CHECKS.has(f.check)) return undefined;
   const k = byId.get((f.evidence as { key_id?: string }).key_id ?? "") ?? keys.find((x) => x.private_key && x.paths.includes(f.path));

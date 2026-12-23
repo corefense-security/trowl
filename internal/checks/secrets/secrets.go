@@ -284,36 +284,55 @@ func jsonPrivateKeys(imagePath string, data []byte) (out []model.Finding, values
 	return out, values
 }
 
-// ScanFile finds the secrets in one file. A file that trips a bug in a parser keeps whatever was
-// found before it, and the scan goes on.
-func ScanFile(imagePath, real string) (findings []model.Finding) {
-	defer func() { recover() }()
-	var hostKey *pyjson.Obj
+// ScanFile finds the secrets in one file.
+func ScanFile(imagePath, real string) []model.Finding {
+	findings, data := scanFile(imagePath, real)
 	if hostKeyPaths.MatchString(imagePath) {
-		hostKey = pyjson.New()
-		findings = append(findings, model.Finding{
-			Check: "secrets.baked-host-key", Path: imagePath,
-			Title: "SSH host key baked into the image",
-			Detail: "Every device flashed with this image shares the same host identity; " +
-				"generate host keys on first boot instead.",
-			Evidence: hostKey,
-		})
+		findings = markHostKey(findings, imagePath, data)
 	}
+	return findings
+}
+
+const (
+	hostKeyTitle  = "SSH host key baked into the image"
+	hostKeyDetail = "Every device flashed with this image shares the same host identity; " +
+		"generate host keys on first boot instead."
+)
+
+// markHostKey flags the file's key as a host key. A key we couldn't parse still gets a
+// finding, hashed over the whole file if we read it.
+func markHostKey(findings []model.Finding, imagePath string, data []byte) []model.Finding {
+	for i, f := range findings {
+		if f.Check == "secrets.private-key" {
+			f.Evidence.Set("host_key", true)
+			findings[i].Title, findings[i].Detail = hostKeyTitle, hostKeyDetail
+			return findings
+		}
+	}
+	ev := pyjson.O("host_key", true)
+	if data != nil {
+		setHash(data, ev)
+	}
+	return append(findings, model.Finding{Check: "secrets.private-key", Path: imagePath,
+		Title: hostKeyTitle, Detail: hostKeyDetail, Evidence: ev})
+}
+
+// scanFile also returns the file's contents when it read them. A file that trips a bug in a
+// parser keeps whatever was found before it, and the scan goes on.
+func scanFile(imagePath, real string) (findings []model.Finding, data []byte) {
+	defer func() { recover() }()
 	if cryptocheck.IsELFFile(real) {
 		// Only private keys are looked for in binaries, and only ones the crypto check can
 		// prove are real; tokens and the like would be guesswork among machine code.
-		return append(findings, embeddedKeys(imagePath, real)...)
+		return embeddedKeys(imagePath, real), nil
 	}
 	fi, err := os.Stat(real)
 	if err != nil || fi.Size() > maxBytes {
-		return findings
+		return nil, nil
 	}
-	data, err := os.ReadFile(real)
+	data, err = os.ReadFile(real)
 	if err != nil {
-		return findings
-	}
-	if hostKey != nil {
-		setHash(data, hostKey)
+		return nil, nil
 	}
 
 	// A key pasted into JSON is reported once, by the JSON scan below, not again as the PEM
@@ -368,5 +387,5 @@ func ScanFile(imagePath, real string) (findings []model.Finding) {
 		}
 	}
 	findings = append(findings, jsonKeys...)
-	return findings
+	return findings, data
 }

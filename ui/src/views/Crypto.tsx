@@ -168,8 +168,8 @@ const EXPOSURE = [
 type Exposure = (typeof EXPOSURE)[number]["id"];
 
 function exposureOf(f: Finding): Exposure {
-  const e = f.evidence as { encrypted?: boolean; embedded?: boolean };
-  if (f.check === "secrets.baked-host-key") return "host";
+  const e = f.evidence as { encrypted?: boolean; embedded?: boolean; host_key?: boolean };
+  if (e.host_key) return "host";
   if (!KEY_CHECKS.has(f.check)) return "token";
   if (e.embedded) return "binary";
   return e.encrypted ? "encrypted" : "clear";
@@ -278,11 +278,12 @@ type SecretEv = {
 
 
 const SECRET_KIND: Record<string, string> = {
-  "secrets.private-key": "Private key", "secrets.private-key-json": "Private key in JSON", "secrets.baked-host-key": "Baked host key",
+  "secrets.private-key": "Private key", "secrets.private-key-json": "Private key in JSON",
 };
 
 /** The Kind column: a key finding by its check, a token by its title ("AWS access key ID"). */
-const secretKind = (f: Finding) => SECRET_KIND[f.check] ?? f.title;
+const secretKind = (f: Finding) =>
+  (f.evidence as { host_key?: boolean }).host_key ? "Baked host key" : SECRET_KIND[f.check] ?? f.title;
 
 function useEscape(onClose: () => void) {
   useEffect(() => {

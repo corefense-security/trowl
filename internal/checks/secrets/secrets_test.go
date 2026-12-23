@@ -91,7 +91,7 @@ func TestHostKeyHashes(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			value := "\x00synthetic binary host key\xff"
 			rows := scanText(t, path, value)
-			if len(rows) != 1 || rows[0].Check != "secrets.baked-host-key" {
+			if len(rows) != 1 || rows[0].Check != "secrets.private-key" || rows[0].Evidence.G("host_key") != true {
 				t.Fatalf("unexpected findings: %+v", rows)
 			}
 			requireHash(t, rows[0], []byte(value))
@@ -212,7 +212,7 @@ func TestUnreadHostKeysKeepPathFinding(t *testing.T) {
 			}
 		}
 		rows := ScanFile("/etc/ssh/ssh_host_ed25519_key", path)
-		if len(rows) != 1 || rows[0].Check != "secrets.baked-host-key" || rows[0].Evidence.G("sha256") != nil {
+		if len(rows) != 1 || rows[0].Evidence.G("host_key") != true || rows[0].Evidence.G("sha256") != nil {
 			t.Fatalf("unread key should retain a path finding without a hash: %+v", rows)
 		}
 	}
@@ -247,6 +247,31 @@ func TestPrivateKeyStrength(t *testing.T) {
 		t.Error("key in a tests directory not tagged")
 	}
 	requireHash(t, rows[0], bytes.TrimSpace(key)) // the hash covers BEGIN to END, not the newline after
+}
+
+// A real host key is one private key finding, flagged as a host key.
+func TestHostKeyIsOneFinding(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	rows := scanText(t, "/etc/ssh/ssh_host_ecdsa_key", string(key))
+	if len(rows) != 1 || rows[0].Check != "secrets.private-key" || rows[0].Title != hostKeyTitle {
+		t.Fatalf("unexpected findings: %+v", rows)
+	}
+	ev := rows[0].Evidence
+	if ev.G("host_key") != true || ev.G("alg") != "EC" || ev.G("key_id") == nil {
+		t.Errorf("evidence = %s", pyjson.Default(ev))
+	}
+	requireHash(t, rows[0], bytes.TrimSpace(key))
+	if rows := scanText(t, "/etc/app/key.pem", string(key)); rows[0].Evidence.G("host_key") != nil {
+		t.Error("key outside a host key path flagged as a host key")
+	}
 }
 
 // A key compiled into a binary gets the same one finding as a key file, marked as embedded.
