@@ -102,8 +102,10 @@ func parsePFX(data []byte) (pfxKeystore, bool) {
 	if ks.protected {
 		return ks, true
 	}
-	// ToPEM applies its own limits: up to 1<<20 iterations per bag and no cap on the number of
-	// bags. Reading the legacy format here would put it under maxIterations and maxBags too.
+	// TODO(next release): ToPEM allows up to 1<<20 iterations per bag and any number of bags. A
+	// crafted keystore whose MAC passes under maxIterations can stall the scan here. Fix: walk the
+	// legacy bags first and treat the keystore as locked when one is over maxIterations or there
+	// are more than maxBags. Later, read the legacy format here (3DES, RC2-40) and drop ToPEM.
 	if blocks, err := pkcs12.ToPEM(data, ""); err == nil {
 		for _, b := range blocks {
 			switch b.Type {
