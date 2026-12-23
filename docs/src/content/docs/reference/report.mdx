@@ -192,9 +192,7 @@ A CVE covered by a [VEX file](../../features/cves-vex/#vex-files) keeps that fil
 
 ## CBOM output
 
-`cbom.json` is a CycloneDX 1.6 CBOM built from the [crypto inventory](../../features/secrets/#crypto-inventory). The Secrets page has a download link for it.
-
-It lists three kinds of components:
+`cbom.json` is a CycloneDX 1.6 CBOM built from the [crypto inventory](../../features/secrets/#crypto-inventory). It lists three kinds of components:
 
 <div style={{ overflowX: 'auto' }}>
 
@@ -208,4 +206,6 @@ It lists three kinds of components:
 
 A key also carries Trowl's grade and rule as `trowl:grade` and `trowl:rule` properties.
 
-The scan writes no CBOM when it finds no keys or certificates, or when it scans an SBOM alone. The CLI says so in its summary.
+:::note
+No CBOM is generated if Trowl cannot find a crypto object
+:::
