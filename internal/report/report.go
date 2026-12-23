@@ -24,6 +24,9 @@ const placeholder = "__TROWL_REPORT__"
 // slot matches the data element itself, so the string appearing elsewhere in the bundle can't be hit.
 const slot = `<script id="trowl-report" type="application/json">` + placeholder + `</script>`
 
+// WriteFile writes data to path without ever leaving a half-written file.
+func WriteFile(path string, data []byte) error { return writeFile(path, data) }
+
 func WriteJSON(r *pyjson.Obj, path string) error {
 	return writeFile(path, []byte(pyjson.Indent1(r)))
 }

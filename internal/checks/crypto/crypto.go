@@ -468,7 +468,7 @@ func (k *key) row(g Grade, now time.Time) *pyjson.Obj {
 		}
 		cert = pyjson.O("subject", k.cert.subject, "issuer", k.cert.issuer, "sig_alg", k.cert.sigAlg,
 			"sig_hash", orNil(k.cert.sigHash), "self_signed", k.cert.selfSigned, "is_ca", k.cert.isCA,
-			"not_after", orNil(k.cert.notAfter), "days_left", left, "expiring", expiring, "sha256", k.cert.fingerprint, "path", k.certPath)
+			"not_after", orNil(k.cert.notAfter), "not_after_time", notAfterTime(k.cert), "days_left", left, "expiring", expiring, "sha256", k.cert.fingerprint, "path", k.certPath)
 	}
 	kinds := []string{}
 	for _, kind := range kindOrder {
@@ -582,6 +582,14 @@ func (c *Collector) Finish() ([]model.Finding, *pyjson.Obj) {
 	stores, storeFindings := c.trustStores(grades)
 	findings = append(findings, storeFindings...)
 	return findings, pyjson.O("summary", summary, "trust_stores", stores, "keys", keyRows)
+}
+
+// notAfterTime is a certificate's full notAfter in RFC 3339, or nil when it couldn't be read.
+func notAfterTime(ci *certInfo) any {
+	if ci.expires.IsZero() {
+		return nil
+	}
+	return ci.expires.UTC().Format(time.RFC3339)
 }
 
 // daysLeft says how many whole days a certificate has left on the scan date, by calendar date,
